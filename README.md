@@ -6,10 +6,20 @@ A two-screen game menu with 3D cartridges for classic R4-style DS flashcarts.
 It launches NDS games through the cart's own software (YSMenu), GBA games through **GBARunner2** and GB/GBC games
 through **GameYob**.
 
-> This repository is meant to be installed **with the help of Claude (Claude Code)**. Open the folder in Claude Code,
-> insert your SD card and say: *"Read README.md and set this menu up for my card."* The section
-> [Instructions for Claude](#instructions-for-claude) tells Claude exactly what to ask and what to do.
-> You can talk to Claude in any language.
+> **Any AI coding assistant can install and extend this project:** **OpenAI Codex**, **Claude Code**, Gemini CLI, Cursor, GitHub
+> Copilot, Windsurf and others. It was built together with an AI, but it is not tied to one. Open the folder in the assistant you
+> use and say: *"Read AGENTS.md, do step 0, then set this menu up for my card."* You can write in any language.
+
+![Scenes in the menu, photographed in the emulator with a test card](docs/img/scenes.png)
+
+| I want to... | Go to |
+|---|---|
+| install the menu on my card | [Installing with an AI assistant](#installing-with-an-ai-assistant-for-users) |
+| add an **animated 3D character** to a game that has none | **[docs/ADD_3D_MODELS.md](docs/ADD_3D_MODELS.md)** |
+| know which programs I need for testing and where to get them | **[docs/TEST_TOOLS.md](docs/TEST_TOOLS.md)** |
+| use the ready-made characters | [scenes/](scenes/README.md) (copy and done) |
+| get the 3D models themselves | [models/](models/CREDITS.md) (with authors and licences) |
+| let my AI work here | [AGENTS.md](AGENTS.md) (Codex, Cursor, Copilot and others read it by themselves; `CLAUDE.md` and `GEMINI.md` point to it) |
 
 ---
 
@@ -17,8 +27,8 @@ through **GameYob**.
 
 1. [Features](#features)
 2. [Important warnings](#important-warnings)
-3. [Installing with Claude (for users)](#installing-with-claude-for-users)
-4. [Instructions for Claude](#instructions-for-claude)
+3. [Installing with an AI assistant (for users)](#installing-with-an-ai-assistant-for-users)
+4. [Instructions for the AI](#instructions-for-the-ai)
 5. [How it works (architecture)](#how-it-works-architecture)
 6. [SD card layout and file names](#sd-card-layout-and-file-names)
 7. [Adding games and artwork](#adding-games-and-artwork)
@@ -42,19 +52,26 @@ through **GameYob**.
   - Cartridges reflect on the floor and the selected one floats gently.
 - **Top screen (showcase):** the selected game's icon, title, publisher and save status, over a blurred version of its
   cover. Switching games fades smoothly.
+- **3D characters:** many NDS games have their own animated scene next to the cartridge. The character comes in, moves while it
+  waits and reacts when you touch it.
+  - 20 scenes come with this repository, among them Giratina, Black Kyurem, Ho-Oh, Reshiram, Pikachu, Mario, Donkey Kong, Sonic,
+    Kirby, Link and Woody.
+  - **Your game is missing?** Find a free 3D model and give it to your AI: [docs/ADD_3D_MODELS.md](docs/ADD_3D_MODELS.md). Models with
+    animations play them; models without a skeleton get one, so the result always moves.
 - **Sections:** `NDS`, `GBA`, `GB`. Switch with L/R or by tapping.
 - **Boot:** a 4-second "Nintendo DS" animation. The SD card is read while it plays, so there is no white loading screen.
-- **Brightness:** 7 levels (SELECT).
-  - 1–5: hardware backlight.
-  - 6–7: backlight at full power plus a software brightening of the image (menu only).
+- **Brightness:** the 4 real backlight levels of the DS Lite (SELECT opens a small panel).
+  - The level is set in the power chip and saved as `BRIGHT` in `YSMenu.ini`, so it should stay the same in games
+    (not yet confirmed on every console / game).
+  - The first DS model has no brightness control; the panel says so.
 - **Last game:** the menu starts on the last game you launched. This is read from YSMenu's own `AUTO_BOOT` line; the
   menu writes no extra file to the card.
 - **Performance:** every frame stays under 16.7 ms (60 FPS).
   - The top-screen page is drawn in 8 slices spread over several frames.
-  - The fade is done by the display's brightness hardware.
+  - Text and background fade separately; only the changed rows are copied to the screen.
   - Images are loaded in the background while the menu is idle.
 
-> The menu's on-screen text is currently **Turkish**. Claude asks which language you want and translates it; see
+> The menu's on-screen text is currently **Turkish**. Your AI assistant asks which language you want and translates it; see
 > [Changing the menu language](#changing-the-menu-language).
 
 ## Important warnings
@@ -66,19 +83,27 @@ through **GameYob**.
 - **Cheap or faulty USB card readers can corrupt the SD card.** In this project one reader wrote its own USB packets
   ("USBS/USBC") to the card instead of data and broke a folder and the file allocation table. Use a good reader.
 - If Windows asks *"Do you want to scan and fix this drive?"*, **do not let it repair.** The repair (chkdsk) can delete
-  save files. Back up first, then let Claude inspect the card.
+  save files. Back up first, then let your AI assistant inspect the card.
 
 ---
 
-## Installing with Claude (for users)
+## Installing with an AI assistant (for users)
 
-1. Install **Claude Code** (desktop app or terminal).
-2. Download this repository and open the folder in Claude Code.
-3. Connect the SD card to the computer with a **good card reader**.
-4. Tell Claude:
+1. Install an AI coding assistant that can read files and run commands: **OpenAI Codex**, **Claude Code**, Gemini CLI, Cursor, ...
+   Whichever you already use is fine.
+2. Download this repository (green **Code** button → *Download ZIP*) and open the folder in it.
+3. First let it get the test programs:
+   > Read AGENTS.md and do step 0. Tell me what is missing and where it comes from, and install it after my yes.
+
+   Which programs these are and how to install them yourself: [docs/TEST_TOOLS.md](docs/TEST_TOOLS.md).
+4. Connect the SD card to the computer with a **good card reader**.
+5. Then write:
    > Read README.md and set this menu up for my card.
-5. Claude will ask you some questions (listed below). Answer them; it does the rest, shows you each step and asks for
+6. It will ask you some questions (listed below). Answer them; it does the rest, shows you each step and asks for
    your approval.
+
+If your assistant does something without asking or wants to skip the backup, stop it and point it to the
+[safety rules](#1-safety-rules-always).
 
 Have these ready:
 - The **exact model name** printed on the cart. You can also take a photo.
@@ -89,10 +114,11 @@ Have these ready:
 
 ---
 
-## Instructions for Claude
+## Instructions for the AI
 
-> This section is for the Claude that opens this repository. Follow these steps even if the user did not ask for them
-> explicitly.
+> This section is for the AI assistant that opens this repository (Codex, Claude, Gemini, Cursor, ...). Read
+> [AGENTS.md](AGENTS.md) first and do its **step 0: get the test programs**. Then follow these steps, even if the user did not ask
+> for them explicitly.
 
 ### 0. Ask the user before you start
 
@@ -190,6 +216,7 @@ The settings are the `#define`s at the top of `source/_part1.txt`:
 #define NDS_DIR         "fat:/01 - Games"
 #define GBA_DIR         "fat:/GBA/gba"
 #define GB_DIR          "fat:/GB"
+#define GB_DIR2         "fat:/GBA"      // .gb/.gbc files in the GBA folder are listed too
 #define LABEL_DIR       "fat:/_macro/labels"
 #define YSMENU_KERNEL   "fat:/_macro/ysmenu.dat"
 #define YSMENU_INI      "fat:/TTMenu/YSMenu.ini"
@@ -204,19 +231,21 @@ needs them:
 
 | File | What | Where from |
 |---|---|---|
-| `tools/carts/CPUE.png` | DS card shell and "NINTENDO DS" band template (Pokémon Platinum card) | `https://art.gametdb.com/ds/cart/US/CPUE.png` |
+| `tools/carts/AD3P.png` | DS card shell and white "NINTENDO DS" band template (Nintendogs card) | `https://art.gametdb.com/ds/cart/EN/AD3P.png` |
 | `tools/photos/gba_cart.png` | GBA cartridge shell (the label area is cut out, so any GBA game works) | A flat front photo the user takes, or a product photo the user approves (~400×240, white background) |
 
-Ask the user for permission before downloading.
+Ask the user for permission before downloading. For a first test without any photo, `python tools/test/placeholder_art.py` draws
+neutral replacements; delete `tools/carts/AD3P.png` and `tools/photos/gba_cart.png` again before you put the real pictures in.
 
 Then, in order (Windows, project root; `F:` is the user's SD drive):
 
 ```
 python tools/make_assets.py . "F:/GBA/gba;F:/GB"            # fonts, shells, GBA/GB labels -> source/assets.c/.h
 python tools/nds_labels.py . "F:/01 - Games"                 # NDS card labels -> sdroot/_macro/labels
-python tools/hero.py . "F:/01 - Games" "F:/GBA/gba" "F:/GB"  # top-screen backgrounds -> sdroot/_macro/hero
+python tools/hero.py . "F:/01 - Games" "F:/GBA/gba" "F:/GB"  # old top-screen backgrounds (.bgb, fallback)
+python tools/card_faces.py . "F:/01 - Games" "F:/GBA/gba;F:/GBA;F:/GB"  # sharp cartridge faces (.crd) + backgrounds (.bg2)
 python tools/assemble_dual.py                                # source/*.txt parts -> source/main.c
-wsl -d Ubuntu -u root -- bash /mnt/c/.../build.sh           # build with BlocksDS -> dualDS.nds
+wsl bash ./build.sh                                          # build with BlocksDS -> dualDS.nds (Linux/macOS: bash ./build.sh)
 ```
 
 Then:
@@ -224,14 +253,16 @@ Then:
 - Install:
   - `dualDS.nds` → `SD:/_nds/TWiLightMenu/main.srldr`
   - `sdroot/_macro/labels/*` → `SD:/_macro/labels/`
-  - `sdroot/_macro/hero/*.bgb` → `SD:/_macro/hero/`
+  - `sdroot/_macro/hero/*.bg2` → `SD:/_macro/hero/`
+  - `sdroot/_macro/cards/*.crd` → `SD:/_macro/cards/`
+  - `scenes/*.scn` (ready-made characters) and `sdroot/_macro/scenes/*.scn` (your own) → `SD:/_macro/scenes/`
 - Verify with `tools/sd/verify_card.py`.
 
 ### 4. Way of working (this worked well in this project)
 
 - **Show** every visual change to the user first: a melonDS screenshot or a preview PNG.
 - If the user does not like a design, produce 3–4 options side by side and let them choose.
-- Measure performance, don't guess: in a test build `#define MACRO_PERF` prints frame times on screen.
+- Measure performance, don't guess: `tools/test/make_bench.py` builds a copy that shows frame times on screen.
 - Write only changed files to the card. Verify each write with a raw read.
 
 ---
@@ -241,17 +272,21 @@ Then:
 | Part | Role |
 |---|---|
 | **Bottom screen** (main engine, 3D) | Cartridge carousel: GL2D + videoGL. Each cartridge = shell texture + label texture. `lcdMainOnBottom()` puts the 3D engine on the bottom screen. |
-| **Top screen** (sub engine, 16-bit bitmap) | The showcase page is drawn by the CPU (`fb[]`). A new page is drawn into a back buffer in 8 half-stages, then switched with a hardware brightness fade. |
+| **Top screen** (sub engine, 16-bit bitmap) | The showcase page is drawn by the CPU (`fb[]`). A new page is drawn into a second layer in 8 stages, then slides in over a cross-faded background. |
 | **Launching NDS** | `AUTO_BOOT` in `YSMenu.ini` is updated in place, then `ysmenu.dat` (the cart's original kernel) is run with `runNdsFile`. |
 | **Launching GBA / GB** | `runNdsFile(emulator, {emulator, rom})`: GBARunner2 / GameYob take the ROM path from argv. |
 | **Boot** | The screens go black immediately. Reading the card (`bootWork`) is spread over the boot animation's frames: file list → 2 games' titles/icons per frame → 2 labels per frame. |
-| **Memory** | VRAM A+B+D = 384 KB for textures. Fonts and shells ~177 KB. An NDS label is 64×64 (4 KB), a GBA/GB label 128×64 (8 KB). At most `MAX_LABELS` (48) labels. |
-| **Files read** | The menu **never writes** to the card. The only exception is the `AUTO_BOOT` value in `YSMenu.ini`, written in place at the same size. |
+| **Memory** | VRAM A+B+D = 384 KB for textures. Fonts and shells ~177 KB. An NDS label is 64×64 (4 KB), a GBA/GB label 128×64 (8 KB). At most `MAX_LABELS` (48) labels. The rest holds 3 sharp 256×128 faces (centre and both neighbours), swapped 8 KB per VBlank. |
+| **Files read** | The menu **never writes** to the card. The only exceptions are the `AUTO_BOOT` and `BRIGHT` values in `YSMenu.ini`, written in place at the same size. |
 
 File formats:
 - **`.lbl`:** 512-byte palette (256 × RGB15) + 8192 bytes of pixels (128×64, row length 128). For NDS the top-left 64×64
   is used.
-- **`.bgb`:** 128×96 RGB15 blurred background; shown at 2× on screen.
+- **`.bg2`:** 128×96 RGB15 blurred, darkened, dithered background; shown at 2× with smoothing.
+- **`.bgb`:** older background format, used when there is no `.bg2`.
+- **`.crd`:** sharp cartridge face: 512-byte palette + 256×128 pixels. Optional; without it the `.lbl` label is used.
+- **`.scn`:** animated 3D character: textures, skeleton, movements, triangle strips. At most 600 KB. Written by `tools/cast.py` and
+  `tools/add_model.py`.
 - **`.hrb`:** Large cover left over from an older version; no longer read.
 
 ## SD card layout and file names
@@ -273,7 +308,9 @@ SD:/
 ├── _macro/
 │   ├── ysmenu.dat               # the cart's original R4.dat (YSMenu kernel)
 │   ├── labels/                  # cartridge labels (.lbl)
-│   └── hero/                    # top-screen backgrounds (.bgb)
+│   ├── cards/                   # sharp cartridge faces (.crd)
+│   ├── scenes/                  # animated 3D characters (.scn)
+│   └── hero/                    # top-screen backgrounds (.bg2, .bgb)
 └── _nds/
     ├── GBARunner2_arm7dldi_ds.nds
     └── TWiLightMenu/
@@ -297,7 +334,7 @@ Rules:
 ### NDS game
 
 1. Put the ROM in `01 - Games/` with a numbered name.
-2. Find the game code: the 4 letters at offset `0x0C` in the ROM header (e.g. `AMCE`). Claude does this by reading only
+2. Find the game code: the 4 letters at offset `0x0C` in the ROM header (e.g. `AMCE`). The AI does this by reading only
    the first 16 bytes.
 3. Add it to `tools/nds_codes.json`: `"0011 - Mario Kart DS.nds": "AMCE"`.
 4. Download the artwork (GameTDB):
@@ -314,6 +351,11 @@ How the label is chosen:
   the `FIT` and `BOTTOM` sets in `nds_labels.py`. The art is shrunk and moved up; the sides are filled with a blurred
   background.
 - Preview: `python tools/preview_all.py .` → `tools/_all.png`. Show this to the user.
+
+### 3D character for a game
+
+Copy the ready-made ones from [scenes/](scenes/README.md), or add your own free model:
+[docs/ADD_3D_MODELS.md](docs/ADD_3D_MODELS.md). Short form: `python tools/add_model.py add model.glb --name yoshi --code AYW --theme hills`.
 
 ### GBA / GB game
 
@@ -335,7 +377,7 @@ Labels are made from cartridge **photos**. Add a line to the `PHOTO` dictionary 
 - Then run `python tools/make_assets.py . "F:/GBA/gba;F:/GB"` and `hero.py`, and rebuild the menu (the GBA/GB shells
   live in `assets.c`).
 
-The user can photograph their own cartridge: flat, in good light, with the whole label visible. Claude adjusts the
+The user can photograph their own cartridge: flat, in good light, with the whole label visible. The AI adjusts the
 crop coordinates by looking at the photo and shows a preview.
 
 ## Changing the menu language
@@ -360,31 +402,35 @@ CHARS = [chr(c) for c in range(32, 127)] + list("ÇĞİÖŞÜçğıöşü•éÉ
 
 ## Build environment
 
-- **BlocksDS** inside **Windows + WSL (Ubuntu)**:
-  - `/opt/blocksds/core`, toolchain in `/opt/wonderful`.
-  - Setup: <https://blocksds.skylyrac.net/docs/setup/>.
-- **Python 3 + Pillow** (on the Windows side): `pip install pillow`.
+All programs with download addresses and step-by-step installation: **[docs/TEST_TOOLS.md](docs/TEST_TOOLS.md)**.
+What is missing on this computer: `python tools/test/check_tools.py`.
+
+- **BlocksDS** (on Windows inside WSL/Ubuntu): `/opt/blocksds/core`, toolchain in `/opt/wonderful`.
+- **Python 3.10+** and `python -m pip install -r requirements.txt`. The menu itself needs only Pillow and NumPy; the other packages are
+  for the 3D tools.
 - `build.sh`:
-  - copies the project to `/root/work/dualds`;
+  - usage: `build.sh [name]` (default name `dualDS`);
+  - copies the project to its own temporary folder;
   - builds `bootloader/` (nds-bootloader, GPL) and turns `load.bin` into a C array;
   - builds `arm7/` and the main program;
   - puts `dualDS.nds` in the project root.
-- `source/main.c` is not edited by hand. `tools/assemble_dual.py` generates it from these parts:
-  `_part1.txt`, `_io_dual.txt`, `_part3.txt` (cartridges/background/boot), `_ui_dual.txt`.
+- `source/main.c` is not edited by hand. `tools/assemble_dual.py` generates it from the `source/_*.txt` parts and adds the
+  characters from `models/custom/`.
 - `source/assets.c/.h` are generated files too (`make_assets.py`).
 
 ## Testing with melonDS
 
-1. In melonDS set up the **DLDI / SD card folder** (Config → Emulation settings → DLDI). Point "Sync SD to folder" at
-   the test folder.
-2. Lay the test folder out like the real card: `_macro/`, `01 - Games/` (a few small ROMs), `GBA/gba/`, `GB/`.
-3. Open `dualDS.nds` directly in melonDS.
-   - Launching an NDS game in the emulator needs the YSMenu kernel. It is not needed for testing the menu's look and
-     speed.
-4. Test build flags (at the very top of `main.c`):
-   - `#define MACRO_AUTOTEST`: the menu scrolls right and switches sections by itself (for screenshots).
-   - `#define MACRO_PERF`: prints frame times and the duration of the page-drawing stages on screen.
-   - **Remove these lines before writing to the card.**
+No game and no SD card needed. The full guide is in [docs/TEST_TOOLS.md](docs/TEST_TOOLS.md).
+
+```
+python tools/test/make_test_card.py       # pretend SD card with dummy games
+python tools/test/run_menu.py             # starts melonDS and saves pictures in test_shots/
+python tools/test/run_menu.py --keep      # the same, but melonDS stays open for you to click around
+python tools/test/make_bench.py 0         # a copy of the menu that measures frame times
+```
+
+- If there are no cartridge pictures yet, `tools/test/placeholder_art.py` draws neutral ones. Use your own artwork for the real card.
+- Launching a game needs the cart's own software, so it can only be tested on the real console.
 
 ## Controls
 
@@ -394,7 +440,7 @@ CHARS = [chr(c) for c in range(32, 127)] + list("ÇĞİÖŞÜçğıöşü•éÉ
 | A / tap the middle card | Launch game |
 | L / R / tabs at the top | NDS – GBA – GB section |
 | START | Open YSMenu (the cart's own menu) |
-| SELECT | Brightness 1–7 |
+| SELECT | Brightness panel (◀ ▶ or touch to change; SELECT / A / B closes) |
 
 ## Troubleshooting and lessons learned
 
@@ -410,7 +456,7 @@ CHARS = [chr(c) for c in range(32, 127)] + list("ÇĞİÖŞÜçğıöşü•éÉ
   (`raw_backup.py` does this).
 - **Windows says "Warning / Dirty":** the dirty flag in byte `0x41` of the boot sector. It can be cleared once the card
   has been verified. Do not run chkdsk blindly.
-- **The menu stutters:** measure the frame time with `MACRO_PERF`. Common causes:
+- **The menu stutters:** measure the frame time with `tools/test/make_bench.py`. Common causes:
   - drawing the whole top screen in a single frame;
   - slow per-pixel colour blending;
   - reading many files at boot.
@@ -425,10 +471,22 @@ CHARS = [chr(c) for c in range(32, 127)] + list("ÇĞİÖŞÜçğıöşü•éÉ
 | `source/_part1.txt` | Settings, colours, `Game` struct |
 | `source/_io_dual.txt` | Card reading: game scan, NDS banner, label and background loading |
 | `source/_part3.txt` | 3D cartridge drawing, floor/reflection, boot animation |
+| `source/_boss.txt`, `source/_gira.txt` | Special 3D scene for Pokémon Platinum: Giratina rises out of its shadow. Model: [Giratina](https://sketchfab.com/3d-models/giratina-9cb181a7b6ff4c9cb94e5757315f2806) by [nguyenlouis32](https://sketchfab.com/nguyenlouis32), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/) (simplified and re-textured; uses the file's own skeleton; the file has no animation, so the movements are written in `tools/golge.py`). |
+| `tools/glbclip.py` (`dense`) | Donkey Kong scene. Model: [Donkey Kong](https://sketchfab.com/3d-models/donkey-kong-6c5b343d60cd47e1b3075c58793f01de) by [Maneo](https://sketchfab.com/Majroeo), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/) (2 million triangles reduced to about 1,750 and re-textured; the file has no skeleton, so the rig and the gorilla movements are made in `tools/goril.py`). |
+| `source/_hooh.txt`, `tools/hooh.py` | Special 3D scene for Pokémon HeartGold; generates `source/hooh.h` (model made in code by this project). `tools/mesh.py` holds the helpers both models share |
+| `source/_glb.txt`, `tools/glb2nds.py` | Shows a ready-made GLB model next to Pokémon Black. The script reduces the model, bakes its colours into `source/reshiram.h` and keeps the file's own skeleton weights, which drive the wing, head, jaw and tail animation. Model: [Reshiram](https://sketchfab.com/3d-models/reshiram-d4736ce401024480a600d878907e5755) - [nguyenlouis32](https://sketchfab.com/nguyenlouis32), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/); simplified for the DS |
+| `source/_pika.txt`, `tools/glb2nds.py` (skin), `tools/gltfanim.py`, `tools/pikachu_anim.py` | Shows a ready-made GLB model next to Pokémon Mystery Dungeon. In `skin` mode the script keeps the file's own skeleton and its 'Idle' and 'Jump' animations (bone matrices, 30 per second), turns the textured face into coloured triangles and bakes the light; the menu adds the head movement on the head bone. Model: [Pikachu](https://sketchfab.com/3d-models/pikachu-37c740f674cd4719a1d1d2970bbe8c30) - [Raghav Gupta](https://sketchfab.com/raghav-wd), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/); simplified for the DS |
+| `source/_link.txt`, `source/_st.txt`, `tools/zelda.py` | Zelda scenes on the same engine as the other characters. Phantom Hourglass: Link runs along the beach, rolls, looks at the cartridge and swings his sword. Spirit Tracks: engineer Link drives the Spirit Train in, brakes, waves; touching blows the whistle and fires the cannon car. **The Spirit Tracks models are not included** (their licence does not allow it), see [models/CREDITS.md](models/CREDITS.md). |
+| `tools/glbclip.py` | Pokémon Black 2 has its own scene, separate from Black: Black Kyurem under an aurora, with ice mountains and falling snow; touch it and it roars while ice bursts from the ground. The mesh, textures and animations come from the model file itself, reduced to 20 bones for the DS. Model: [Black Kyurem](https://sketchfab.com/3d-models/black-kyurem-1d41e1a1d3e24b3b8789e659f994c237) by [Mariokart07](https://sketchfab.com/Mariokart07), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/) (simplified and re-textured). The character belongs to Nintendo / Game Freak. |
+| `source/_ch.txt`, `tools/cast.py`, `tools/castsrc.py`, `tools/charrig.py`, `tools/chartex.py` | Character scenes. The models keep their real textures (re-baked with ambient occlusion into a 256x128, 256-colour atlas); skeleton and lighting run on the 3D hardware (matrix stack, triangle strips, DMA), with hardware anti-aliasing and outlines. `python tools/cast.py all` writes one `sdroot/_macro/scenes/<name>.scn` per scene; the menu streams it from the card when a game is selected. Needs the packages in `requirements.txt`; the source models are in `models/`. |
+| `tools/add_model.py`, `tools/glbany.py` | Adds any free GLB model as an animated character: finds its animations, writes missing ones, adds a skeleton if there is none. Guide: [docs/ADD_3D_MODELS.md](docs/ADD_3D_MODELS.md) |
+| `tools/test/` | Test tools: missing programs, test card, emulator pictures, speed. Guide: [docs/TEST_TOOLS.md](docs/TEST_TOOLS.md) |
+| `models/`, `scenes/` | Source models and finished scenes. Authors and licences: [models/CREDITS.md](models/CREDITS.md) |
 | `source/_ui_dual.txt` | Top-screen showcase, menu loop, game launching, `main()` |
 | `tools/make_assets.py` | Fonts, logo, cartridge shells, GBA/GB labels |
 | `tools/nds_labels.py` | NDS card labels (from a real card photo or the cover) |
-| `tools/hero.py` | Top-screen blurred backgrounds |
+| `tools/card_faces.py` | Sharp cartridge faces and top-screen backgrounds |
+| `tools/hero.py` | Old top-screen backgrounds (fallback) |
 | `tools/assemble_dual.py` | Joins the parts into `main.c` |
 | `tools/preview_all.py` | Preview sheet of all NDS cards |
 | `tools/sd/raw_backup.py` | Raw backup of the SD card (read-only) |
@@ -444,6 +502,9 @@ CHARS = [chr(c) for c in range(32, 127)] + list("ÇĞİÖŞÜçğıöşü•éÉ
 - YSMenu: the cart's kernel. **Not included** in this repository; it comes from the user's own cart.
 - [GameTDB](https://www.gametdb.com): cover and card artwork. The artwork is downloaded by the user and is not
   included in this repository.
+- **3D models:** made by Sketchfab authors and shared under CC BY 4.0. Everyone is named, with links and changes, in
+  [models/CREDITS.md](models/CREDITS.md). The characters belong to their owners.
+- [melonDS](https://melonds.kuribo64.net/): the emulator used for testing (not included).
 - `bootloader/` and `COPYING`: GNU GPL v2.
 
 Nintendo, Nintendo DS, Game Boy and the game titles are trademarks of their respective owners. This project is not

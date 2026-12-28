@@ -1,0 +1,223 @@
+
+// ================================================================== karakter sahnesi: Zelda Spirit Tracks
+// Tren (tekerlekleri doner) ve makinist Link karttan gelir (st.scn, tools/zelda.py) ve ray uzerinde sagdan girer. Link
+// kabinde treni surer, frene asilir, durunca kartusa doner, el sallar; dokununca duduge asilir ve top vagonu ates eder.
+#define T_NW 9
+#define T_NB (2 + T_NW)
+static const s16 tWheel[T_NW][5] = {{0,2032,-984,576,-3108},{0,2004,3656,1908,-2412},{0,2004,-348,1908,-2388},{0,2004,3684,1908,2384},{0,2004,-324,1908,2404},{0,2032,-948,576,3132},{1,1448,-7352,1392,-1756},{1,1616,-4564,568,572},{1,1448,-7352,1392,2900}};      // grup, merkez y, z, yaricap, x (4.12)
+#define T_STACK_X 0
+#define T_STACK_Y 3123
+#define T_STACK_Z 1475
+#define T_GUN_X -154
+#define T_GUN_Y 2355
+#define T_GUN_Z -1434
+#define T_WHIS_X 256
+#define T_WHIS_Y 3021
+#define T_WHIS_Z 51
+#define T_CAB_X 0
+#define T_CAB_Y 737
+#define T_CAB_Z -389
+#define T_FRONT 2437
+#define E_HEAD_X 0
+#define E_HEAD_Y 7230
+#define E_HEAD_Z -74
+#define E_EYE_X 866
+#define E_EYE_Y 9410
+#define E_EYE_Z 2266
+enum { E_DRIVE, E_WHISTLE, E_WAVE, E_BRAKE };
+#define ST_YAW (-112.0f)                // trenin yonu (on = modelin +z'si: sola ve biraz geriye)
+#define ST_X 0.80f                      // durdugu yer (dunya)
+#define ST_Z (-5.0f)
+#define ST_TS 0.92f                     // model biriminden dunya birimine
+#define ST_ARR 150.0f                   // durdugu an
+#define ST_D 12.0f                      // kac model birimi yol alarak gelir
+#define ST_LYAW_DRIVE 38.0f             // Link'in govdesi: surerken one-kameraya arasi, durunca kameraya
+#define ST_LYAW_CAM 106.0f
+#define ST_LS 0.36f                     // Link'in olcegi (tren uzayinda): yuz secilsin diye biraz iri
+#define ST_FEET (-0.36f)                // iri oldugu kadar asagida durur (basi catiya degmesin)
+static float stS = -ST_D, stSpd = 0, stTx, stTy, stTz, stLyaw = ST_LYAW_DRIVE, stBob = 0;
+
+static void stBones(float dist, float t)                          // govde hafif sallanir, tekerlekler yol kadar doner
+{
+    int bob[2] = { (int)(stBob * 4096 * sinf_(t * 9.0f)), (int)(stBob * 4096 * sinf_(t * 9.0f + 1.7f)) };
+    for (int b = 0; b < T_NB; b++) { int *m = chM[b]; for (int j = 0; j < 12; j++) m[j] = 0; m[0] = m[4] = m[8] = 4096; }
+    chM[0][10] = bob[0]; chM[1][10] = bob[1];
+    for (int w = 0; w < T_NW; w++) {
+        int *m = chM[2 + w], cy = tWheel[w][1], cz = tWheel[w][2];
+        float a = dist * 4096.0f / tWheel[w][3]; s16 ang = (s16)(int)(a * 32768.0f / 6.2831853f);
+        int c = cosLerp(ang), s = sinLerp(ang);
+        m[4] = c; m[5] = s; m[7] = -s; m[8] = c;
+        m[10] = cy - ((c * cy - s * cz) >> 12) + bob[tWheel[w][0]] / 3; m[11] = cz - ((s * cy + c * cz) >> 12);
+    }
+}
+static void stWorld(float px, float py, float pz, float *wx, float *wy, float *wz)   // tren modeli -> dunya
+{
+    float c = cosLerp(deg(ST_YAW)) / 4096.0f, s = sinLerp(deg(ST_YAW)) / 4096.0f;
+    *wx = stTx + (c * px + s * pz) * ST_TS; *wy = stTy + py * ST_TS; *wz = stTz + (-s * px + c * pz) * ST_TS;
+}
+static void stProj(float px, float py, float pz, float *sx, float *sy) { float x, y, z; stWorld(px, py, pz, &x, &y, &z); project(x, y, z, sx, sy); }
+static void seWorldPt(int bone, int x, int y, int z, float *sx, float *sy)  // Link kemigindeki nokta -> ekran
+{
+    const int *m = chM[bone]; float o[3];
+    for (int i = 0; i < 3; i++) o[i] = (((m[i] * x + m[3 + i] * y + m[6 + i] * z) >> 12) + m[9 + i]) / 4096.0f * (ST_LS * 2);   // Link birimi -> tren modeli (glbtex yuksekligi 3 -> 1.8)
+    float c = cosLerp(deg(stLyaw)) / 4096.0f, s = sinLerp(deg(stLyaw)) / 4096.0f;
+    stProj(T_CAB_X / 1024.0f + c * o[0] + s * o[2], T_CAB_Y / 1024.0f + ST_FEET + o[1], T_CAB_Z / 1024.0f - s * o[0] + c * o[2], sx, sy);
+}
+
+// ---- duman ve buhar: dunyada kalir (tren gecip gider), yukselir, buyur, silinir
+typedef struct { float x, y, z, age, life, vx, vy, sz; u8 kind; } StPuff;
+#define ST_NP 10
+static StPuff stP[ST_NP]; static int stPn = 0;
+static void stPuff(float px, float py, float pz, int kind)
+{
+    StPuff *p = &stP[stPn++ % ST_NP]; stWorld(px, py, pz, &p->x, &p->y, &p->z);
+    p->age = 0; p->kind = kind; p->life = kind == 0 ? 70 : kind == 1 ? 34 : 50; p->sz = kind == 1 ? 0.18f : 0.26f;
+    p->vx = kind == 0 ? 0.004f + stSpd * 0.0f : 0.002f; p->vy = kind == 1 ? 0.035f : 0.018f;
+}
+static float stEyeX[2], stEyeY[2], stEyeA = 0, stLx = 200, stLy = 110, stWhX, stWhY, stGunX, stGunY, stBall = -1, stBallX, stBallY;
+
+static void stBack(void)
+{
+    if (bossK <= 0) return;
+    float g = bossSpan(0, 30) * bossK;
+    int fl = FLOOR_SY, a = (int)(29 * g);
+    (void)a; if (g < 0.03f) return;
+    bkA = (int)(29 * g); const u16 W = RGB15(31, 31, 31), WS = RGB15(24, 28, 31); int mv = (int)(stS * 3);      // tren yaklasirken tepeler kayar
+    chSky(RGB15(7, 16, 30), RGB15(23, 29, 31), RGB15(14, 27, 8), RGB15(6, 17, 4)); chClouds(3, W, WS);
+    bk(); rgr(212, 26, 226, fl, RGB15(24, 26, 29), RGB15(18, 21, 26)); tr3(208, 27, 219, 8, 230, 27, RGB15(14, 20, 27)); bk(); for (int i = 0; i < 4; i++) rct(217, 36 + i * 16, 220, 42 + i * 16, RGB15(12, 24, 31));      // Ruhlar Kulesi
+    bk(); elp(120 - mv / 3, fl, 66, 32, RGB15(14, 27, 15), RGB15(19, 29, 21), 1); elp(236 - mv / 3, fl, 60, 44, RGB15(12, 25, 13), RGB15(19, 29, 21), 1);
+    tree(116 - mv, fl + 1, 34, RGB15(12, 26, 8), RGB15(6, 17, 4)); tree(246 - mv, fl + 1, 46, RGB15(12, 26, 8), RGB15(6, 17, 4)); fence(fl + 2, 9, 14, RGB15(24, 17, 9), RGB15(17, 11, 5));
+    bk(); for (int i = 0; i < 6; i++) flower(98 + i * 29, fl + 40 + (i * 5) % 9, i & 1 ? RGB15(31, 28, 9) : W);
+    float x0, y0; stProj(0, 0, 0.4f, &x0, &y0);                  // golge
+    spr(glowImg, (int)x0, (int)y0 + 2, FX(0.8f), FX(0.10f), RGB15(4, 8, 3), (int)(22 * bossK));
+}
+
+static void stRail(float t)                                     // ray: travers ve iki ray, duran trenin altinda (dunyada sabit)
+{
+    int g = 635, sw = 1000;
+    for (int k = 0; k < 16; k++) {
+        int z0 = -17000 + k * 1850, z1 = z0 + 260; u16 c = RGB15(13, 8, 4);
+        GFX_COLOR = c; GFX_VERTEX16 = (u16)(-sw) | (u32)(u16)8 << 16; GFX_VERTEX16 = (u16)z0; GFX_VERTEX16 = (u16)sw | (u32)(u16)8 << 16; GFX_VERTEX16 = (u16)z0;
+        GFX_VERTEX16 = (u16)sw | (u32)(u16)8 << 16; GFX_VERTEX16 = (u16)z1;
+        GFX_VERTEX16 = (u16)(-sw) | (u32)(u16)8 << 16; GFX_VERTEX16 = (u16)z0; GFX_VERTEX16 = (u16)sw | (u32)(u16)8 << 16; GFX_VERTEX16 = (u16)z1;
+        GFX_VERTEX16 = (u16)(-sw) | (u32)(u16)8 << 16; GFX_VERTEX16 = (u16)z1;
+    }
+    for (int r = -1; r <= 1; r += 2) {
+        int x0 = r * g - 50, x1 = r * g + 50, y = 40, z0 = -17000, z1 = 13000; u16 c = RGB15(22, 22, 24);
+        GFX_COLOR = c; GFX_VERTEX16 = (u16)x0 | (u32)(u16)y << 16; GFX_VERTEX16 = (u16)z0; GFX_VERTEX16 = (u16)x1 | (u32)(u16)y << 16; GFX_VERTEX16 = (u16)z0;
+        GFX_VERTEX16 = (u16)x1 | (u32)(u16)y << 16; GFX_VERTEX16 = (u16)z1;
+        GFX_VERTEX16 = (u16)x0 | (u32)(u16)y << 16; GFX_VERTEX16 = (u16)z0; GFX_VERTEX16 = (u16)x1 | (u32)(u16)y << 16; GFX_VERTEX16 = (u16)z1;
+        GFX_VERTEX16 = (u16)x0 | (u32)(u16)y << 16; GFX_VERTEX16 = (u16)z1;
+    }
+    (void)t;
+}
+
+static void stDraw(void)
+{
+    float tf = bossT - BOSS_WAIT, t = frame / 60.0f;
+    if (bossK <= 0) return;
+    float rt = ROAR_LEN - bossRoar, cyc = bossCyc();
+    // ---- tren: hizla gelir, yavaslayip durur; cikista ileri gider
+    float u = span(tf, 0, ST_ARR), s0 = stS;
+    stS = -ST_D * powf(1 - u, 2.2f);
+    if (bossOut) stS += 9.0f * (1 - bossK) * (1 - bossK) + 0.0f;
+    stSpd = stS - s0; if (stSpd < 0) stSpd = 0;
+    stBob = 0.010f + 0.035f * clampf(stSpd * 8, 0, 1);
+    float wy = (96 - (FLOOR_SY + 16)) * -ST_Z / (CAM_F * 96);
+    float c = cosLerp(deg(ST_YAW)) / 4096.0f, s = sinLerp(deg(ST_YAW)) / 4096.0f;
+    float rx = ST_X, rz = ST_Z;                                   // rayin yeri (duran trenin altinda)
+    stTx = rx + s * stS * ST_TS; stTy = wy; stTz = rz + c * stS * ST_TS;
+    float fx_, fy_; stProj(0, 1.5f, T_FRONT / 1024.0f, &fx_, &fy_);
+    int off = fx_ > 300 || (bossOut && fx_ < -40 && 0);               // tren daha ekranin sag disinda: cizilmez (ilk anlarin yuku)
+    if (off) {
+        glPushMatrix(); glTranslatef32(floattof32(rx), floattof32(wy), floattof32(rz)); glRotateYi(deg(ST_YAW));
+        glScalef32(floattof32(ST_TS * 4), floattof32(ST_TS * 4), floattof32(ST_TS * 4));
+        glBindTexture(0, 0); alpha((int)(31 * bossSpan(6, 30) * bossK)); glBegin(GL_TRIANGLES); stRail(t); glEnd(); glPopMatrix(1);
+        stEyeA = 0; return;
+    }
+    chD = &chDef[0]; stBones(stS, t); int bob0 = chM[0][10], tex = actTex(0), tex2 = actTex(1); chLight();
+    if (tex >= 0) {
+        glPushMatrix();
+        glTranslatef32(floattof32(stTx), floattof32(stTy), floattof32(stTz)); glRotateYi(deg(ST_YAW)); glScalef32(floattof32(ST_TS), floattof32(ST_TS), floattof32(ST_TS));
+        chCall(1, tex); glPopMatrix(1);
+    }
+    chD = &chDef[1];
+    // ---- Link: surer, frene asilir, durunca kameraya doner, el sallar; dokununca duduk
+    float brake = span(tf, ST_ARR - 60, ST_ARR - 50) * (1 - span(tf, ST_ARR + 36, ST_ARR + 50));
+    chClip(E_DRIVE, t, chM);
+    if (brake > 0) chBlend(E_BRAKE, span(tf, ST_ARR - 60, ST_ARR + 50) * chLen(E_BRAKE), brake);
+    float turn = easeInOut(span(tf, ST_ARR + 30, ST_ARR + 62));
+    float wave = 0, wst = 0;
+    if (tf >= ST_ARR + 64 && tf < ST_ARR + 64 + 120) { wst = (tf - ST_ARR - 64) / 60.0f; wave = 1; }
+    else if (cyc >= 300 && cyc < 420) { wst = (cyc - 300) / 60.0f; wave = 1; }
+    if (wave) chBlend(E_WAVE, wst, 1);
+    float whis = 0;
+    if (bossRoar > 0) { whis = 1; chBlend(E_WHISTLE, rt / 60.0f, span(rt, 0, 4) * (1 - span(rt, 80, 86))); }
+    stLyaw = ST_LYAW_DRIVE + (ST_LYAW_CAM - ST_LYAW_DRIVE) * turn * (bossOut ? bossK : 1);
+    float at = bossAct(90, 230), look = bossAct(460, 560);
+    float hy = (-28 * (1 - turn) + turn * (-18 - 14 * at + 34 * look * sinf_((cyc - 460) * 0.035f))) * (1 - whis * 0.6f);
+    float hp = (4 + 3 * sinf_(t * 1.1f) + 5 * at * turn) * (1 - wave * 0.5f);
+    chHead(hp, hy, 3 * sinf_(t * 0.8f) * turn);
+    // ---- cizim
+    glPushMatrix();                                              // ray (durdugu yerde, sabit)
+    glTranslatef32(floattof32(rx), floattof32(wy), floattof32(rz)); glRotateYi(deg(ST_YAW));
+    glScalef32(floattof32(ST_TS * 4), floattof32(ST_TS * 4), floattof32(ST_TS * 4));
+    glBindTexture(0, 0); alpha((int)(31 * bossSpan(6, 30) * bossK)); glBegin(GL_TRIANGLES); stRail(t); glEnd();
+    glPopMatrix(1);
+    if (tex2 >= 0) {                                             // Link kabinde
+        glPushMatrix();
+        glTranslatef32(floattof32(stTx), floattof32(stTy), floattof32(stTz)); glRotateYi(deg(ST_YAW)); glScalef32(floattof32(ST_TS), floattof32(ST_TS), floattof32(ST_TS));
+        glTranslatef32(T_CAB_X * 4, T_CAB_Y * 4 + bob0 + (int)(ST_FEET * 4096), T_CAB_Z * 4); glRotateYi(deg(stLyaw)); glScalef32(floattof32(ST_LS * 2), floattof32(ST_LS * 2), floattof32(ST_LS * 2));
+        chCall(9, tex2); glPopMatrix(1);
+    }
+    // ---- ekrandaki yerler
+    for (int k = 0; k < 2; k++) seWorldPt(chD->head, k ? -E_EYE_X : E_EYE_X, E_EYE_Y, E_EYE_Z, &stEyeX[k], &stEyeY[k]);
+    seWorldPt(chD->head, 0, E_HEAD_Y, 0, &stLx, &stLy);
+    {   const int *m = chM[chD->head]; float fx = m[6] / 4096.0f, fz = m[8] / 4096.0f;      // yuz kameraya donukse gozlerde isik
+        float cl = cosLerp(deg(stLyaw)) / 4096.0f, sl = sinLerp(deg(stLyaw)) / 4096.0f, mx = cl * fx + sl * fz, mz = -sl * fx + cl * fz;
+        stEyeA = clampf((-s * mx + c * mz - 0.35f) * 2.5f, 0, 1); }
+    bossEyeX = (stEyeX[0] + stEyeX[1]) / 2; bossEyeY = (stEyeY[0] + stEyeY[1]) / 2;
+    stProj(T_WHIS_X / 1024.0f, T_WHIS_Y / 1024.0f, T_WHIS_Z / 1024.0f, &stWhX, &stWhY);
+    stProj(T_GUN_X / 1024.0f, T_GUN_Y / 1024.0f, T_GUN_Z / 1024.0f, &stGunX, &stGunY);
+    // ---- duman: hizla giderken sik, dururken seyrek; duduk buhari; top atisi
+    int every = stSpd > 0.02f ? 5 : stSpd > 0.004f ? 9 : 34;
+    if ((frame % every) == 0 && !bossOut) stPuff(T_STACK_X / 1024.0f, T_STACK_Y / 1024.0f, T_STACK_Z / 1024.0f, 0);
+    if (bossOut && (frame % 6) == 0) stPuff(T_STACK_X / 1024.0f, T_STACK_Y / 1024.0f, T_STACK_Z / 1024.0f, 0);
+    if (whis && rt > 14 && rt < 76 && (frame % 3) == 0) stPuff(T_WHIS_X / 1024.0f, T_WHIS_Y / 1024.0f + 0.15f, T_WHIS_Z / 1024.0f, 1);
+    if (tf > ST_ARR - 20 && tf < ST_ARR + 30 && (frame % 4) == 0) for (int k = 0; k < 2; k++) stPuff(0.9f, 0.25f, k ? -0.1f : 0.9f, 2);   // durusta tekerlek buhari
+    if (bossRoar > 0 && tf > ST_ARR + 100 && rt == 40) { stBall = 0; stBallX = stGunX; stBallY = stGunY; for (int k = 0; k < 3; k++) stPuff(T_GUN_X / 1024.0f, T_GUN_Y / 1024.0f, T_GUN_Z / 1024.0f + 0.1f * k, 2); }
+    for (int i = 0; i < ST_NP; i++) { StPuff *p = &stP[i]; if (p->age < p->life) { p->age++; p->x += p->vx; p->y += p->vy; p->vy *= 0.985f; } }
+    if (stBall >= 0) { stBall++; if (stBall > 60) stBall = -1; }
+}
+
+static void stFront(void)
+{
+    if (bossK <= 0) return;
+    float tf = bossT - BOSS_WAIT, rt = ROAR_LEN - bossRoar;
+    int A = (int)(31 * bossK);
+    for (int i = 0; i < ST_NP; i++) {                           // duman ve buhar
+        StPuff *p = &stP[i]; if (p->age >= p->life) continue;
+        float k = p->age / p->life, sx, sy; project(p->x, p->y, p->z, &sx, &sy);
+        float sz = p->sz * (0.6f + 1.6f * k) * 5.5f / -p->z;
+        u16 col = p->kind == 0 ? mixColor(RGB15(31, 31, 31), RGB15(20, 22, 24), k) : RGB15(31, 31, 31);
+        spr(glowImg, (int)sx, (int)sy, FX(sz), FX(sz), col, (int)(A * (p->kind == 1 ? 0.8f : 0.6f) * (1 - k) * span(p->age, 0, 4)));
+    }
+    if (bossRoar > 0) {                                          // duduk: buhar ve ses halkalari
+        float w = span(rt, 14, 76) * (1 - span(rt, 70, 80));
+        if (w > 0) for (int k = 0; k < 2; k++) { float r = fmodf(rt * 0.05f + k * 0.5f, 1); dotRing(stWhX, stWhY - 10, 6 + 30 * r, 4 + 18 * r, 0.12f, RGB15(31, 31, 28), (int)(18 * (1 - r) * w * bossK), r); }
+        if (rt >= 40 && rt < 52 && tf > ST_ARR + 100) {          // top: namlu alevi
+            float f = span(rt, 40, 52); spr(glowImg, (int)stGunX, (int)stGunY, FX(0.5f * (1 - f) + 0.2f), FX(0.5f * (1 - f) + 0.2f), RGB15(31, 26, 10), (int)(A * (1 - f)));
+            if (f < 0.3f) box(0, 0, 255, 191, RGB15(31, 30, 24), (int)(8 * (1 - f / 0.3f) * bossK));
+        }
+    }
+    if (stBall >= 0) {                                           // gulle: yukari dogru kavis cizip uzaklasir
+        float k = stBall / 60.0f; int x = (int)(stBallX + 120 * k), y = (int)(stBallY - 150 * k + 120 * k * k);
+        spr(dotImg, x, y, FX(0.09f), FX(0.09f), RGB15(4, 4, 6), A); spr(glowImg, x, y, FX(0.2f), FX(0.2f), RGB15(31, 22, 8), (int)(A * 0.4f * (1 - k)));
+    }
+    for (int i = 0; i < 6; i++) {                               // ruh isiklari: trenin cevresinde yukselir
+        int life = (frame + i * 41) % 160; float k = life / 160.0f;
+        spr(dotImg, (int)stLx - 50 + (i * 23) % 100 + (sinLerp((s16)(frame * 140 + i * 9000)) >> 10), (int)stLy + 50 - (int)(k * 90), FX(0.05f), FX(0.05f), RGB15(26, 31, 22), (int)(A * 0.6f * sinf_(k * 3.14159f) * bossSpan(ST_ARR, ST_ARR + 40)));
+    }
+    for (int k = 0; k < 2; k++)                                  // gozlerde parlama
+        if (stEyeA > 0) spr(dotImg, (int)stEyeX[k] - 1, (int)stEyeY[k] - 1, FX(0.03f), FX(0.03f), RGB15(31, 31, 31), (int)(A * stEyeA * 0.9f));
+}

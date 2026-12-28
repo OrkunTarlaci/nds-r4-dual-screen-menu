@@ -1,0 +1,140 @@
+
+// ================================================================== hazir model sahnesi: Pokemon Black
+// Model tools/glb2nds.py ile kullanicinin GLB dosyasindan donusturulur (kaynak ve lisans: README). Dosyada animasyon yok:
+// Model dosyadaki iskeletiyle oynatilir: kanat cirparak uzaktan ucup gelir, saga konar, kartusa bakar; arada havalanip
+// geri konar, kukrer. Dokununca kukrer.
+#include "reshiram.h"
+#define GM_X 1.02f
+#define GM_Z (-5.6f)
+#define GM_IN 100.0f                    // yerine vardigi an
+
+static void gmBack(void)
+{
+    if (bossK <= 0) return;
+    float g = bossSpan(0, 40) * bossK, near = bossSpan(50, GM_IN) * bossK;
+    int fl = FLOOR_SY, a = (int)(29 * g), sx = 128 + (int)(GM_X * CAM_F * 96 / -GM_Z);
+    if (g > 0.03f) {
+        u16 top = RGB15(3, 3, 8), mid = RGB15(15, 8, 8), flr = RGB15(9, 5, 7), dark = RGB15(2, 1, 4);
+        alpha(a); glBoxFilledGradient(0, 0, 255, fl, top, mid, mid, top);
+        alpha(a); glBoxFilledGradient(0, fl, 255, 191, flr, dark, dark, flr);
+    }
+    spr(glowImg, sx, 96, FX(2.0f), FX(1.7f), RGB15(31, 15, 6), (int)(15 * near));
+    spr(glowImg, sx, fl + 16, FX(1.3f), FX(0.17f), RGB15(1, 0, 2), (int)(24 * near));
+    for (int i = 0; i < 12 && g > 0; i++) {                     // yukselen korlar
+        int life = (frame + i * 31) % 120;
+        spr(dotImg, 10 + (i * 71) % 240 + (sinLerp((s16)(frame * 240 + i * 6000)) >> 9), 178 - life, FX(0.11f), FX(0.11f), i & 1 ? RGB15(31, 20, 6) : RGB15(31, 11, 4), (int)(25 * g * (120 - life) / 120));
+    }
+}
+
+// kemik hareketi: her kosenin grubu (sol/sag kanat, bas, kuyruk) ve agirligi (0..16) tools/glb2nds.py'dan gelir.
+// Agirliga gore bolunmus aci tablolari her kare bir kez doldurulur; kose basina en cok uc donus.
+static struct { int ci[2][17], si[2][17], co[2][17], so[2][17], cn[17], sn[17], cy[17], sy[17], cj[17], sj[17], tail[48]; } rk;   // tail: kuyruk ekseni boyunca (128'lik dilimler) yana kayma
+static void rkFill(int *c, int *s, float a) { for (int i = 0; i <= 16; i++) { int d = deg(a * i / 16); c[i] = cosLerp(d); s[i] = sinLerp(d); } }
+static void rkWing(int k, int (*c)[17], int (*s)[17], float a)
+{
+    rkFill(c[0], s[0], a);
+    for (int i = 0; i <= 16; i++) { c[1][i] = c[0][i]; s[1][i] = -s[0][i]; }   // sag kanat aynadir
+    (void)k;
+}
+#define RROT(cs, sn, a, b, pa, pb) do { int da_ = (a) - (pa), db_ = (b) - (pb); (a) = (pa) + ((da_ * (cs) - db_ * (sn)) >> 12); (b) = (pb) + ((da_ * (sn) + db_ * (cs)) >> 12); } while (0)
+ITCM_CODE ARM_CODE static void rshVerts(const GVtx *v, const u16 *m, int n, const BossTint *t)
+{
+    for (; n > 0; n--, v++, m++) {
+        int x = v->x, y = v->y, z = v->z, g = *m & 7, w = (*m >> 3) & 31, w2 = (*m >> 8) & 31;
+        GFX_COLOR = t->mode ? bossCol(v->c, y, t) : v->c;
+        if (g == 1 || g == 2) {                                 // kanat: once dis yari (on kol), sonra butun kanat (omuz)
+            int sd = g - 1, px = sd ? -R_POX : R_POX;
+            if (w2) RROT(rk.co[sd][w2], rk.so[sd][w2], x, y, px, R_POY);
+            px = sd ? -R_PIX : R_PIX;
+            RROT(rk.ci[sd][w], rk.si[sd][w], x, y, px, R_PIY);
+        } else if (g == 3) {                                    // bas: cene acilir, bas egilir ve yana doner
+            if (w2) RROT(rk.cj[w2], rk.sj[w2], y, z, R_JY, R_JZ);
+            RROT(rk.cn[w], rk.sn[w], y, z, R_NY, R_NZ);
+            RROT(rk.cy[w], rk.sy[w], z, x, R_NZ, 0);
+        } else if (g == 4) {                                    // kuyruk: uca dogru buyuyen dalga
+            int q = (R_TZ - z) >> 7;
+            if (q > 0) x += rk.tail[q < 47 ? q : 47] * w >> 4;
+        }
+        GFX_VERTEX16 = (u16)x | (u32)(u16)y << 16;
+        GFX_VERTEX16 = (u16)z;
+    }
+}
+static void rshPart(int i, const BossTint *t)
+{
+    const GPart *p = &rPart[i];
+    glBegin(GL_QUADS);
+    rshVerts(p->v, rMeta[i], p->quads * 4, t);
+    glEnd();
+    glBegin(GL_TRIANGLES);
+    rshVerts(p->v + p->quads * 4, rMeta[i] + p->quads * 4, p->tris * 3, t);
+    glEnd();
+}
+
+static float gmPh = 0;                                          // kanat evresi
+static void gmDraw(void)
+{
+    float tf = bossT - BOSS_WAIT, t = frame / 60.0f;
+    if (bossK <= 0 || tf <= 2) return;
+    float q = easeInOut(span(tf, 0, GM_IN)), far = 1 - q;
+    float air = 1 - easeInOut(span(tf, GM_IN - 20, GM_IN + 6));            // ucarken 1, yerde 0
+    float brake = span(tf, GM_IN - 34, GM_IN - 16) * (1 - span(tf, GM_IN - 2, GM_IN + 12));   // inerken gucle cirpar
+    float rt = ROAR_LEN - bossRoar;
+    float roar = bossRoar > 0 ? easeInOut(span(rt, 22, 36)) * (1 - easeInOut(span(rt, 70, 90))) : 0;
+    float wind = bossRoar > 0 ? easeInOut(span(rt, 0, 16)) * (1 - easeInOut(span(rt, 18, 30))) : 0;   // once geri cekilir
+    float look = bossAct(70, 220), hop = bossAct(300, 450);    // bekleme dongusu: kartusa bakar, havalanip geri konar
+    float fly = air > hop ? air : hop;
+    gmPh += 0.070f + 0.115f * fly + 0.07f * brake + 0.04f * roar;
+    if (gmPh > 6.2831853f) gmPh -= 6.2831853f;
+    float s1 = sinf_(gmPh), s2 = sinf_(gmPh - 1.15f);
+    float ain = fly * (-14 + 36 * s1) + (1 - fly) * (-9 + 5 * s1) + 24 * roar - 16 * wind + 8 * brake * s1;
+    float aout = fly * (5 + 28 * s2) + (1 - fly) * (2 + 4 * s2) + roar * (14 + 3 * sinf_(t * 30)) - 8 * wind;
+    rkWing(0, rk.ci, rk.si, ain);
+    rkWing(1, rk.co, rk.so, aout);
+    rkFill(rk.cn, rk.sn, 4 * sinf_(t * 1.3f) - 22 * wind + 12 * roar - 9 * fly + 6 * look);
+    rkFill(rk.cy, rk.sy, 16 * look + 5 * sinf_(t * 0.5f) - 6 * roar);
+    rkFill(rk.cj, rk.sj, 3 + 2 * sinf_(t * 1.1f) + roar * (28 + 4 * sinf_(t * 36)));
+    {   // kuyruk dalgasi: dilim basina bir kez
+        int tx = floattof32(0.045f + 0.045f * fly + 0.03f * roar), tp = (int)(frame * (170 + 170 * fly + 120 * roar));
+        for (int b = 0; b < 48; b++) { int qq = b * 128 + 64, q2 = qq * qq >> 11, zz = R_TZ - qq; rk.tail[b] = (((q2 * tx) >> 12) * sinLerp((s16)(tp + (zz << 2)))) >> 12; }
+    }
+
+    float x = GM_X + 5.5f * far, z = GM_Z - 12 * far * far;
+    float y = (96 - bossFeetY()) * -GM_Z / (CAM_F * 96) + 2.6f * far + 0.012f * sinf_(t * 1.6f)
+            + fly * 0.07f * sinf_(gmPh - 1.7f) + hop * 0.42f + 0.02f * roar;
+    if (bossOut) { float o = (1 - bossK) * (1 - bossK); x += 3 * o; y += 1.5f * o; }
+    float yaw = -58 - 24 * far + 3 * sinf_(t * 0.7f), pitch = 15 * air * (1 - brake) - 10 * brake + 5 * roar - 6 * wind + 6 * hop;
+    float sx = 0.78f, sy = sx * (1 + 0.012f * sinf_(t * 2.0f) - 0.03f * wind);
+    glPushMatrix();
+    glTranslatef32(floattof32(x + roar * 0.012f * ((frame & 2) ? 1 : -1)), floattof32(y), floattof32(z));
+    glRotateYi(deg(yaw));
+    glRotateXi(deg(pitch));
+    glRotateZi(deg(10 * far * sinf_(q * 3.14159f)));
+    glScalef32(floattof32(sx * 2), floattof32(sy * 2), floattof32(sx * 2));
+    BossTint tn = { 0, 0, 0 };                                  // karanliktan belirir
+    float col = bossSpan(4, 50) * (bossOut ? bossK : 1);
+    bossSh = RGB15(8, 5, 8);
+    if (col < 1) { tn.mode = 1; tn.k = 32 - (int)(32 * col); }
+    glBindTexture(0, 0);
+    alpha(31);
+    for (int i = 0; i < R_N; i++) rshPart(i, &tn);
+    glPopMatrix(1);
+    float cy = cosLerp(deg(yaw)) / 4096.0f, sn = sinLerp(deg(yaw)) / 4096.0f;
+    project(x + sn * R_MZ * sx, y + R_MY * sy, z + cy * R_MZ * sx, &bossEyeX, &bossEyeY);     // agzin yeri
+}
+
+static void gmFront(void)
+{
+    if (bossK <= 0) return;
+    float l = span(bossT - BOSS_WAIT, GM_IN - 6, GM_IN + 30);   // konunca toz halkasi
+    if (l > 0 && l < 1) dotRing(bossEyeX, FLOOR_SY + 12, 20 + 105 * easeOut(l), 5 + 14 * easeOut(l), 0.26f, RGB15(31, 19, 7), (int)(24 * (1 - l) * bossK), l * 0.6f);
+    int rt = ROAR_LEN - bossRoar - 24;                          // kukreme: kor rengi parlama ve agizdan halkalar
+    if (bossRoar > 0 && rt >= 0) {
+        if (rt < 14) box(0, 0, 255, 191, RGB15(31, 16, 6), (14 - rt) * 5 / 14);
+        for (int k = 0; k < 2; k++) {
+            float r = (rt - k * 11) / 44.0f;
+            if (r <= 0 || r >= 1) continue;
+            r = easeOut(r);
+            dotRing((int)bossEyeX, (int)bossEyeY, 8 + r * 130, 7 + r * 95, 0.28f + 0.2f * r, k ? RGB15(31, 10, 4) : RGB15(31, 25, 12), (int)(25 * (1 - r)), r * 0.5f);
+        }
+    }
+}

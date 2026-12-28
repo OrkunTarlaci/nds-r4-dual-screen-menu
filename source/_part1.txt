@@ -1,5 +1,5 @@
 // macro DS - cift ekranli R4 menusu ("Polar" temasi)
-// Ust ekran: 3B kartus halkasi (DS'in 3D motoru). Alt ekran: dokunmatik oyun listesi (2B bitmap).
+// Alt ekran (dokunmatik): 3B kartuslar. Ust ekran: secili oyunun vitrini (yazilimla, katmanli cizim).
 // NDS oyunlari kartin kendi YSMenu cekirdegiyle (AUTO_BOOT), GBA oyunlari GBARunner2, GB/GBC GameYob ile acilir.
 
 #include <nds.h>
@@ -14,6 +14,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <math.h>
+#include <fcntl.h>
+#include <malloc.h>
 
 #include "assets.h"
 #include "nds_loader_arm9.h"
@@ -22,6 +24,7 @@
 #define NDS_DIR         "fat:/01 - Games"
 #define GBA_DIR         "fat:/GBA/gba"
 #define GB_DIR          "fat:/GB"
+#define GB_DIR2         "fat:/GBA"                   // GB/GBC oyunlari burada da olabilir
 #define LABEL_DIR       "fat:/_macro/labels"
 #define YSMENU_KERNEL   "fat:/_macro/ysmenu.dat"     // kartin orijinal R4.dat'i (YSMenu cekirdegi)
 #define YSMENU_INI      "fat:/TTMenu/YSMenu.ini"
@@ -29,7 +32,6 @@
 #define GAMEYOB         "fat:/_nds/TWiLightMenu/emulators/gameyob.nds"
 #define MAX_GAMES       96
 #define MAX_LABELS      48
-#define MAX_COVERS      1
 
 #define FX(f) ((s32)((f) * 4096))
 
@@ -64,42 +66,33 @@ typedef struct {
     char sub[48];       // ikinci satir (NDS: yayinci)
     int type;
     int tab;            // hangi sekmede
+    int dir;            // hangi klasorde (dirs[])
     int sep;            // 1 = bolum basligi (GBA klasorundeki ayirici dosya), oyun degil
     int label;          // etiket dokusu, -1 = yok
-    int cover;          // (kullanilmiyor)
-    int coverW, coverH;
     u16 c1, c2;         // etiketi olmayan oyunlar icin renk
     u16 tint;           // oyunun baskin rengi
     u8 cgb;             // GB/GBC rom basligi 0x143
-    u8 clear;
     u8 hasSave;
+    u8 boss;            // ozel 3B sahnesi olan oyun (1: Pokemon Platinum, 2: HeartGold, 3: Black, 4: Mystery Dungeon, 5: Phantom Hourglass, 6: Spirit Tracks, 7..22: _ch.txt karakterleri)
+    u8 bgSt, faceSt;    // ASSET_*: arka plan ve net kartus yuzu (menu acikken parca parca okunur)
     u16 shell;          // kartus plastigi rengi
-    u16 *icon;          // 32x32 kucuk resim (liste icin), BIT15 = opak
-    u16 *thumb;         // 72x54 kucuk kapak
-    u16 *hero;          // alt ekrandaki buyuk kapak (en fazla 104x92)
-    int heroW, heroH;
+    u16 *icon;          // 32x32 kucuk resim, BIT15 = opak
     u16 *tile;          // ust ekran resmi (GBA/GB: etiketin tamami, en fazla 72x64)
     int tileW, tileH;
-    u16 *mini;          // alt seritteki kucuk kartus (44x40)
     u16 *bg;            // ust ekran arka plani: kapagin bulanik hali (128x96)
-    u8 bgTried;         // .bgb okunmaya calisildi mi (tembel yukleme)
+    u8 *face;           // net kartus yuzu: 512 B palet + 256x128 piksel
 } Game;
 
 static Game games[MAX_GAMES];
 static int gameCount = 0;
 
-static glImage fontS[FONT_S_N], fontL[FONT_L_N];
-static glImage logoW[1], dotImg[1], cartImg[1], gbCartImg[1], dsCartImg[1];
+static glImage fontS[FONT_S_N];                   // buyuk yazilar yalniz ust ekranda (dokuya gerek yok)
+static glImage logoW[1], dotImg[1], glowImg[1], cartImg[1], gbCartImg[1], dsCartImg[1];
 static glImage labelImg[MAX_LABELS][1];
 static int labelCount = 0;
-static glImage coverImg[MAX_COVERS][1];
-static int coverCount = 0;
-
-// stb_image (stb_impl.c)
-extern unsigned char *macro_png_load(const char *path, int *w, int *h, const char **err);
-extern void macro_png_free(unsigned char *p);
 
 static int frame = 0;
+static u16 tintCur = RGB15(12, 16, 28);   // animasyonlu ortam rengi
 static int polyId = 1;
 
 // ------------------------------------------------------------------ yardimcilar
@@ -117,14 +110,15 @@ static inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 // 0..1 araliginda: a'da baslar, b'de biter
 static inline float span(float t, float a, float b) { return clampf((t - a) / (b - a), 0, 1); }
 
-static u16 mixColor(u16 a, u16 b, float t)
+// t: 0..32. Uc kanal tek carpimla (R 0-4, B 10-14, G 21-25; aralarda tasma payi)
+#define SPREAD_M 0x03E07C1Fu
+static inline u32 spread(u16 c) { return (c | ((u32)c << 16)) & SPREAD_M; }
+static inline u16 unspread(u32 s) { return (u16)(s | (s >> 16)); }
+static inline u16 mixI(u16 a, u16 b, int t)
 {
-    t = clampf(t, 0, 1);
-    int r = (a & 31) + (int)(((b & 31) - (a & 31)) * t);
-    int g = ((a >> 5) & 31) + (int)((((b >> 5) & 31) - ((a >> 5) & 31)) * t);
-    int bl = ((a >> 10) & 31) + (int)((((b >> 10) & 31) - ((a >> 10) & 31)) * t);
-    return RGB15(r, g, bl);
+    return unspread(((spread(a) * (32 - t) + spread(b) * t) >> 5) & SPREAD_M);
 }
+static u16 mixColor(u16 a, u16 b, float t) { return mixI(a, b, (int)(clampf(t, 0, 1) * 32 + 0.5f)); }
 
 // Rengi canli ve parlak tut (koyu temada ortam isigi icin)
 static u16 vivid(u16 c, float minBright)
@@ -143,6 +137,7 @@ static void alpha(int a)
 {
     if (a < 1) a = 1;
     if (a > 31) a = 31;
+    if (a == 31) { glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(63)); return; }   // opak: ortak kimlik (dis cizgi yalniz karakterlerde)
     polyId = polyId % 62 + 1;
     glPolyFmt(POLY_ALPHA(a) | POLY_CULL_NONE | POLY_ID(polyId));
 }
@@ -155,6 +150,8 @@ static float sinf_(float x)  // hizli sinus (donanim tablosu)
 static inline float cosf_(float x) { return sinf_(x + 1.5707963f); }
 
 // ------------------------------------------------------------------ yazi
+enum { FS, FL, FM };                                // kucuk, buyuk, orta
+static const u8 *const fontAdv[3] = { font_s_adv, font_l_adv, font_m_adv };
 static int glyphIndex(u32 cp)
 {
     if (cp >= 32 && cp < 127) return cp - 32;          // ASCII: dogrudan
@@ -175,7 +172,7 @@ static u32 nextCodepoint(const char **s)
 
 static int textWidthSp(int large, const char *s, int sp)
 {
-    const u8 *adv = large ? font_l_adv : font_s_adv;
+    const u8 *adv = fontAdv[large];
     int w = 0, n = 0;
     while (*s) { w += adv[glyphIndex(nextCodepoint(&s))]; n++; }
     return w + (n > 1 ? (n - 1) * sp : 0);
@@ -186,8 +183,8 @@ static int textWidth(int large, const char *s) { return textWidthSp(large, s, 0)
 static void drawTextSp(int large, int x, int y, const char *s, u16 color, int a, int align, int sp)
 {
     if (a <= 0) return;
-    const glImage *f = large ? fontL : fontS;
-    const u8 *adv = large ? font_l_adv : font_s_adv;
+    const glImage *f = fontS;                       // 3B ekranda yalniz kucuk yazi
+    const u8 *adv = font_s_adv;
     if (align == 1) x -= textWidthSp(large, s, sp) / 2;
     else if (align == 2) x -= textWidthSp(large, s, sp);
     glColor(color);
@@ -202,13 +199,6 @@ static void drawTextSp(int large, int x, int y, const char *s, u16 color, int a,
 static void drawText(int large, int x, int y, const char *s, u16 color, int a, int align)
 {
     drawTextSp(large, x, y, s, color, a, align, 0);
-}
-
-// Yaziyi hafif golgeli ciz (koyu zeminde okunakli)
-static void drawTextShadow(int large, int x, int y, const char *s, u16 color, int a, int align)
-{
-    drawText(large, x + 1, y + 1, s, C_BLACK, a * 2 / 3, align);
-    drawText(large, x, y, s, color, a, align);
 }
 
 // Uzun adlari sigdir
@@ -245,13 +235,6 @@ static void box(int x1, int y1, int x2, int y2, u16 color, int a)
     glBoxFilled(x1, y1, x2, y2, color);
 }
 
-static void gbox(int x1, int y1, int x2, int y2, u16 top, u16 bot, int a)
-{
-    if (a <= 0) return;
-    alpha(a);
-    glBoxFilledGradient(x1, y1, x2, y2, top, bot, bot, top);
-}
-
 static void roundBox(int x1, int y1, int x2, int y2, u16 color, int a)
 {
     if (a <= 0) return;
@@ -263,38 +246,22 @@ static void roundBox(int x1, int y1, int x2, int y2, u16 color, int a)
     glBoxFilled(x2 - 1, y1 + 1, x2 - 1, y2 - 1, color);
 }
 
-// Hap (pill) seklinde: uclari yarim daire (yumusak nokta dokusuyla)
+// Hap (pill) seklinde: uclari yarim daire (en fazla 24 px yuksek)
 static void pill(int x1, int y1, int x2, int y2, u16 color, int a)
 {
-    if (a <= 0) return;
+    static u8 tab[25][24];
     int h = y2 - y1 + 1, r = h / 2;
+    if (a <= 0 || h < 2 || h > 24) return;
+    if (!tab[h][r])
+        for (int k = 0; k < h; k++) {
+            float d = (k + 0.5f - h / 2.0f) / (h / 2.0f);
+            tab[h][k] = (u8)(r * sqrtf(clampf(1 - d * d, 0, 1)) + 0.5f);
+        }
     alpha(a);
-    glBoxFilled(x1 + r, y1, x2 - r, y2, color);
-    for (int yy = 0; yy < h; yy++) {               // yarim daireler, satir satir
-        float d = (yy + 0.5f - h / 2.0f) / (h / 2.0f);
-        int w = (int)(r * sqrtf(clampf(1 - d * d, 0, 1)) + 0.5f);
-        if (w <= 0) continue;
-        glBoxFilled(x1 + r - w, y1 + yy, x1 + r - 1, y1 + yy, color);
-        glBoxFilled(x2 - r + 1, y1 + yy, x2 - r + w, y1 + yy, color);
+    for (int k = 0, n; k < h; k += n) {             // ayni genislikteki satirlar tek dortgen
+        for (n = 1; k + n < h && tab[h][k + n] == tab[h][k]; n++) ;
+        glBoxFilled(x1 + r - tab[h][k], y1 + k, x2 - r + tab[h][k], y1 + k + n - 1, color);
     }
-}
-
-// 2B dokulu dortgen, dokunun bir parcasini (u0..u1, v0..v1 orani) cizer
-static void quad2D(const glImage *img, int x0, int y0, int x1, int y1, float fu0, float fu1, u16 col, int a)
-{
-    if (a <= 0 || x1 <= x0) return;
-    int u0 = img->u_off + (int)(img->width * fu0), u1 = img->u_off + (int)(img->width * fu1);
-    int v0 = img->v_off, v1 = img->v_off + img->height;
-    alpha(a);
-    glBindTexture(0, img->textureID);
-    glColor(col);
-    glBegin(GL_QUADS);
-    glTexCoord2t16(inttot16(u0), inttot16(v0)); glVertex3v16(x0, y0, 400);
-    glTexCoord2t16(inttot16(u0), inttot16(v1)); glVertex3v16(x0, y1, 400);
-    glTexCoord2t16(inttot16(u1), inttot16(v1)); glVertex3v16(x1, y1, 400);
-    glTexCoord2t16(inttot16(u1), inttot16(v0)); glVertex3v16(x1, y0, 400);
-    glEnd();
-    glColor(C_WHITE);
 }
 
 // Ucgen (ok isaretleri, isik huzmeleri)
@@ -324,7 +291,7 @@ static void endFrame(void)
 // (uzaklik 2 -> NDC -0.3, sonsuz -> NDC 0.7).
 #define CAM_F     2.1445069f            // 1 / tan(25 derece)
 #define CAM_D     3.30f                 // ortadaki kartusun uzakligi
-#define CART_Y    0.45f                 // ortadaki kartusun yuksekligi (ekranda ~y 74)
+#define CART_Y    0.193523f             // ortadaki kartusun yuksekligi (sekme cubugunun altinda kalmaz)
 #define CART_S    1.15f                 // ortadaki kartusun olcegi (doku 1:1 piksel = net)
 
 static void begin3D(void)

@@ -73,18 +73,21 @@ static void makeTitle(char *out, const char *file, int *sep)
     while (*p >= '0' && *p <= '9') p++;
     while (*p == '-' || *p == ' ' || *p == '_') p++;
     if (!*p) p = file;
-    strncpy(out, p, 71);
-    out[71] = 0;
+    snprintf(out, 72, "%s", p);
     char *d = strrchr(out, '.');
     if (d) *d = 0;
     int n = strlen(out);
     while (n > 0 && (out[n - 1] == ' ' || out[n - 1] == '-')) out[--n] = 0;
 }
 
+static const struct { const char *path; int tab; } dirs[] = {
+    { NDS_DIR, TAB_NDS }, { GBA_DIR, TAB_GBA }, { GB_DIR, TAB_GB }, { GB_DIR2, TAB_GB },
+};
+#define DIR_N ((int)(sizeof(dirs) / sizeof(dirs[0])))
+
 static void gamePath(const Game *g, char *out, int n)
 {
-    const char *dir = g->tab == TAB_NDS ? NDS_DIR : (g->tab == TAB_GBA ? GBA_DIR : GB_DIR);
-    snprintf(out, n, "%s/%s", dir, g->file);
+    snprintf(out, n, "%s/%s", dirs[g->dir].path, g->file);
 }
 
 static int hasWord(const char *s, const char *w)
@@ -100,7 +103,6 @@ static int hasWord(const char *s, const char *w)
 // GB kartus plastigi: Game Boy gri, GB+GBC ortak siyah, sadece GBC mor-gri; bazi oyunlarin kendi rengi
 static void shellStyle(Game *g)
 {
-    g->clear = 0;
     if (g->cgb == 0xC0) g->shell = RGB15(21, 21, 27);
     else if (g->cgb == 0x80) g->shell = RGB15(6, 6, 8);
     else g->shell = RGB15(20, 20, 21);
@@ -129,6 +131,13 @@ static void readNdsBanner(Game *g, const char *path)
     FILE *f = fopen(path, "rb");
     if (!f) return;
     u32 off = 0;
+    char code[4] = { 0 };
+    if (fseek(f, 0x0C, SEEK_SET) == 0 && fread(code, 1, 4, f) == 4) {
+        static const char bc[][4] = { "CPU", "IPK", "IRB", "C2S", "AZE", "BKI", "ASM", "A2D", "AMC", "CLJ", "ABU", "AZW", "AKW", "YKW", "ASC", "VSO", "BWB", "ATR", "VT3", "AD3", "TAT", "YCQ" };
+        g->boss = !memcmp(code, "IRE", 3) ? 23 : 0;                     // Black 2: Black Kyurem ve buz sahnesi
+        for (int i = 0; i < (int)(sizeof(bc) / 4); i++) if (!memcmp(code, bc[i], 3)) g->boss = i + 1;   // tum diller
+        /*CUSTOM_CODES*/
+    }
     if (fseek(f, 0x68, SEEK_SET) != 0 || fread(&off, 4, 1, f) != 1 || off == 0 || off > 0x10000000) { fclose(f); return; }
     static u8 bn[0x440];
     if (fseek(f, off, SEEK_SET) != 0 || fread(bn, 1, sizeof(bn), f) != sizeof(bn)) { fclose(f); return; }
@@ -174,9 +183,10 @@ static void readNdsBanner(Game *g, const char *path)
 
 static int tabCount[TAB_N];         // oyun sayisi (ayiricilar haric)
 
-static void scanDir(const char *dirPath, int tab)
+static void scanDir(int di)
 {
-    DIR *dir = opendir(dirPath);
+    int tab = dirs[di].tab;
+    DIR *dir = opendir(dirs[di].path);
     if (!dir) return;
     struct dirent *e;
     while ((e = readdir(dir)) && gameCount < MAX_GAMES) {
@@ -195,8 +205,8 @@ static void scanDir(const char *dirPath, int tab)
         makeTitle(g->title, g->file, &g->sep);
         g->type = type;
         g->tab = tab;
+        g->dir = di;
         g->label = -1;
-        g->cover = -1;
         u32 h = 2166136261u;
         for (const char *c = g->file; *c; c++) h = (h ^ (u8)*c) * 16777619u;
         g->c1 = RGB15(8 + (h & 15), 8 + ((h >> 4) & 15), 14 + ((h >> 8) & 15));
@@ -234,9 +244,7 @@ static void probeGame(Game *g)
 
 static void scanGames(void)
 {
-    scanDir(NDS_DIR, TAB_NDS);
-    scanDir(GBA_DIR, TAB_GBA);
-    scanDir(GB_DIR, TAB_GB);
+    for (int d = 0; d < DIR_N; d++) scanDir(d);
     qsort(games, gameCount, sizeof(Game), cmpGame);
 }
 
@@ -263,7 +271,6 @@ static u16 *thumbFrom(const u16 *pal, const u8 *pix, const u16 *pix16, int w, in
     return o;
 }
 
-// ust ekran icin 64x64 kare: etiketin ortasindan kare, kutu filtreli kucultme, yuvarlak koseler (r=9)
 static u16 *makeTile(const u16 *pal, const u8 *pix, int w, int h, int stride, int *ow, int *oh)
 {
     // etiketin tamami (kesilmez), en fazla 72x64, kutu filtreli kucultme, yuvarlak koseler
@@ -296,34 +303,6 @@ static u16 *makeTile(const u16 *pal, const u8 *pix, int w, int h, int stride, in
             }
         }
     *ow = dw; *oh = dh;
-    return o;
-}
-
-#define TW 72
-#define TH 54
-static u16 *makeThumb(const u16 *pal, const u8 *pix, int w, int h, int stride)
-{
-    u16 *o = malloc(TW * TH * 2);
-    if (!o) return NULL;
-    for (int i = 0; i < TW * TH; i++) o[i] = RGB15(3, 3, 5) | BIT(15);
-    int dw, dh;
-    if (w * TH >= h * TW) { dw = TW; dh = h * TW / w; } else { dh = TH; dw = w * TH / h; }
-    int ox = (TW - dw) / 2, oy = (TH - dh) / 2;
-    for (int y = 0; y < dh; y++) {
-        int sy0 = y * h / dh, sy1 = (y + 1) * h / dh;
-        if (sy1 <= sy0) sy1 = sy0 + 1;
-        for (int x = 0; x < dw; x++) {
-            int sx0 = x * w / dw, sx1 = (x + 1) * w / dw;
-            if (sx1 <= sx0) sx1 = sx0 + 1;
-            int r = 0, g = 0, b = 0, n = 0;
-            for (int yy = sy0; yy < sy1; yy++)
-                for (int xx = sx0; xx < sx1; xx++) {
-                    u16 c = pal[pix[yy * stride + xx]];
-                    r += c & 31; g += (c >> 5) & 31; b += (c >> 10) & 31; n++;
-                }
-            o[(oy + y) * TW + ox + x] = RGB15(r / n, g / n, b / n) | BIT(15);
-        }
-    }
     return o;
 }
 
@@ -366,7 +345,6 @@ static int loadLabels(int maxN)
         g->tint = averageColor((u16 *)buf, buf + 512, lw, lh, 128);
         if (!g->icon) g->icon = thumbFrom((u16 *)buf, buf + 512, NULL, lw, lh, 128);
         if (g->type != T_NDS) g->tile = makeTile((u16 *)buf, buf + 512, lw, lh, 128, &g->tileW, &g->tileH);
-        g->thumb = makeThumb((u16 *)buf, buf + 512, lw, lh, 128);
     }
     return 1;
 }
@@ -374,7 +352,6 @@ static int loadLabels(int maxN)
 // NDS etiketi (gercek DS kart etiketine benzer): ustte beyaz serit ve "NINTENDO DS", altinda
 // oyunun simgesi 2 kat buyutulmus, simgenin renginden yumusak bir zemin uzerinde. 256 renk:
 //   1..15 simge, 16..79 zemin gecisi, 80..87 serit -> yazi, 88 serit alt cizgisi
-#define BAND_H 0      // NINTENDO DS logosu artik kabuktaki beyaz bantta
 static void makeNdsLabels(void)
 {
     static u16 pal[256];
@@ -401,40 +378,20 @@ static void makeNdsLabels(void)
         }
         for (int q = 1; q < 16; q++) pal[q] = q < iconPal ? ipal[q] : 0;
         memset(pix, 0, sizeof(pix));
-        int artH = DS_LABEL_H - BAND_H;
+        int artH = DS_LABEL_H;
         for (int y = 0; y < DS_LABEL_H; y++)
             for (int x = 0; x < DS_LABEL_W; x++) {
-                if (y < BAND_H) { pix[y * 128 + x] = (y == BAND_H - 1) ? 88 : 80; continue; }
-                int yy = y - BAND_H;
+                int yy = y;
                 int dx = x - DS_LABEL_W / 2, dy = yy - artH / 3;
                 int k = yy * 63 / artH + (dx * dx + dy * dy) / 90;
                 if (k > 63) k = 63;
                 pix[y * 128 + x] = 16 + k;
             }
-        // "NINTENDO DS" yazisi (kucuk yazi tipinden, alfa -> serit/yazi rampasi)
-        {
-            const char *txt = "NINTENDO DS";
-            int x = 4;
-            for (const char *c = txt; *c; c++) {
-                int gi = glyphIndex((u8)*c);
-                int gx = font_s_coords[gi * 4], gy = font_s_coords[gi * 4 + 1];
-                int gw = font_s_coords[gi * 4 + 2], gh = font_s_coords[gi * 4 + 3];
-                for (int j = 0; j < gh; j++) {
-                    int yy = j - 1;                    // yazi tipinin ust boslugu
-                    if (yy < 0 || yy >= BAND_H - 1) continue;
-                    for (int k = 0; k < gw; k++) {
-                        int al = font_s_tex[(gy + j) * 256 + gx + k] >> 3;
-                        if (al && x + k < DS_LABEL_W) pix[yy * 128 + x + k] = 80 + (al >> 2);
-                    }
-                }
-                x += font_s_adv[gi] - (*c == ' ' ? 1 : 0);
-            }
-        }
         // simge 2x, resim alaninin ortasina (alan 50 px: simgenin ust/alt bos kenarlari kirpilir)
-        int ox = (DS_LABEL_W - 64) / 2, oy = BAND_H + (artH - 64) / 2;
+        int ox = (DS_LABEL_W - 64) / 2, oy = (artH - 64) / 2;
         for (int y = 0; y < 64; y++) {
             int py = oy + y;
-            if (py < BAND_H || py >= DS_LABEL_H) continue;
+            if (py < 0 || py >= DS_LABEL_H) continue;
             for (int x = 0; x < 64; x++) {
                 u16 c = g->icon[(y / 2) * 32 + x / 2];
                 if (!(c & BIT(15))) continue;
@@ -448,39 +405,114 @@ static void makeNdsLabels(void)
                                TEXTURE_SIZE_128, TEXTURE_SIZE_64, TEXGEN_OFF, 256, pal, pix);
         if (id < 0) break;
         g->label = labelCount++;
-        g->thumb = makeThumb(pal, pix, DS_LABEL_W, DS_LABEL_H, 128);
     }
 }
 
-// ------------------------------------------------------------------ buyuk kapaklar (_macro/hero/<oyun>.hrb)
-static inline u16 bgDark15(u16 d, u16 c, int a)
+// ------------------------------------------------------------------ varliklar: arka plan + net kartus yuzu
+// Karttan her karede kucuk bir parca okunur; gezinirken menu karti beklemez. Bellek siniri dolunca
+// secili oyuna en uzak olanlar birakilir.
+enum { ASSET_NONE, ASSET_OK, ASSET_MISSING };
+#define BG_W        128
+#define BG_H        96
+#define BG_BYTES    (BG_W * BG_H * 2)
+#define FACE_W      256
+#define FACE_H      128
+#define FACE_BYTES  (512 + FACE_W * FACE_H)
+static int assetLimit = 0;              // onbellek siniri: acilista bos bellege gore (sahne dosyasi ve oyun yukleyici icin 640 KB kalir)
+#include <malloc.h>
+static int assetMax(void)
 {
-    int r = d & 31, g = (d >> 5) & 31, b = (d >> 10) & 31;
-    int R = c & 31, G = (c >> 5) & 31, B = (c >> 10) & 31;
-    a += a >> 4;
-    r += ((R - r) * a) >> 5; g += ((G - g) * a) >> 5; b += ((B - b) * a) >> 5;
-    return RGB15(r, g, b) | BIT(15);
+    if (!assetLimit) { assetLimit = (int)(getHeapLimit() - getHeapEnd()) + (int)mallinfo().fordblks - 640 * 1024; if (assetLimit > 2100 * 1024) assetLimit = 2100 * 1024; if (assetLimit < 160 * 1024) assetLimit = 160 * 1024; }
+    return assetLimit;
 }
-static void loadBg(Game *g)
+#define ASSET_CHUNK 8192
+
+static int assetBytes = 0;
+static struct { Game *g; int face, fd, off, size; u8 *buf; } job = { .fd = -1 };
+
+static int openAsset(const Game *g, int face)
 {
-    if (!g || g->sep || g->bgTried) return;
-    g->bgTried = 1;
-    char path[256];
-    snprintf(path, sizeof(path), "fat:/_macro/hero/%s", g->file);
-    char *d = strrchr(path, '.');
-    if (!d) return;
-    strcpy(d, ".bgb");                                 // bulanik arka plan (.hrb artik kullanilmiyor, okunmaz)
-    FILE *f = fopen(path, "rb");
-    if (!f) return;
-    g->bg = malloc(128 * 96 * 2);
-    if (g->bg && fread(g->bg, 2, 128 * 96, f) != 128 * 96) { free(g->bg); g->bg = NULL; }
-    if (g->bg)                                         // vitrin karartmasi bir kez (ekran satiri = 2 x kaynak)
-        for (int y = 0; y < 96; y++) {
-            int Y = 2 * y, a = Y < 18 ? 20 - Y : (Y >= 124 ? (Y - 124) * 22 / 68 : 0);
-            if (a > 0)
-                for (int x = 0; x < 128; x++) g->bg[y * 128 + x] = bgDark15(g->bg[y * 128 + x], RGB15(0, 0, 1), a);
+    static const char *const fmt[3] = { "fat:/_macro/hero/%.*s.bg2", "fat:/_macro/hero/%.*s.bgb", "fat:/_macro/cards/%.*s.crd" };
+    int n = strlen(g->file) - strlen(ext(g->file)), fd = -1;
+    char path[192];
+    for (int k = face ? 2 : 0; k < (face ? 3 : 2) && fd < 0; k++) {   // .bgb: eski surumun arka planlari
+        snprintf(path, sizeof(path), fmt[k], n, g->file);
+        fd = open(path, O_RDONLY);
+    }
+    return fd;
+}
+
+static void assetAbort(void)
+{
+    if (job.fd < 0) return;
+    close(job.fd);
+    free(job.buf);
+    assetBytes -= job.size;
+    job.fd = -1;
+}
+
+// uzaklik: ayni bolumde sira farki, diger bolumler daha uzak
+static int assetDist(const Game *g, int tab, int order, const int *selOf)
+{
+    int d = abs(order - selOf[g->tab]);
+    return g->tab == tab ? d : 100 + d;
+}
+
+// Bir adim ilerle. order[]: her oyunun bolumundeki sirasi. Is yaptiysa 1.
+static int assetStep(int tab, const int *order, const int *selOf)
+{
+    if (job.fd < 0) {
+        Game *best = NULL;
+        int bk = 1 << 20, bd = 0, face = 0;
+        for (int i = 0; i < gameCount; i++) {
+            Game *g = &games[i];
+            if (g->sep || (g->bgSt && g->faceSt)) continue;
+            int d = assetDist(g, tab, order[i], selOf);
+            // sira: secilinin yuzu, zemini, iki komsunun yuzleri, sonra uzakliga gore digerleri
+            int fc = g->faceSt == ASSET_NONE, key = d * 4 + (fc ? (d == 1 ? -2 : 0) : 1);
+            if (key < bk) { bk = key; bd = d; best = g; face = fc; }
         }
-    fclose(f);
+        if (!best) return 0;
+        int size = face ? FACE_BYTES : BG_BYTES;
+        while (assetBytes + size > assetMax()) {              // yer ac: daha uzaktaki en uzak oyun
+            Game *far = NULL;
+            int fd = bd;
+            for (int i = 0; i < gameCount; i++) {
+                Game *g = &games[i];
+                if (!g->bg && !g->face) continue;
+                int d = assetDist(g, tab, order[i], selOf);
+                if (d > fd) { fd = d; far = g; }
+            }
+            if (!far) return 0;
+            if (far->bg) { free(far->bg); far->bg = NULL; assetBytes -= BG_BYTES; far->bgSt = ASSET_NONE; }
+            if (far->face) { free(far->face); far->face = NULL; assetBytes -= FACE_BYTES; far->faceSt = ASSET_NONE; }
+        }
+        u8 *st = face ? &best->faceSt : &best->bgSt;
+        int fd = openAsset(best, face);
+        if (fd < 0) { *st = ASSET_MISSING; return 1; }
+        u8 *buf = memalign(32, size);
+        if (!buf) { close(fd); *st = ASSET_MISSING; return 1; }
+        job.g = best; job.face = face; job.fd = fd; job.off = 0; job.size = size; job.buf = buf;
+        assetBytes += size;
+        return 1;
+    }
+    int want = job.size - job.off;
+    if (want > ASSET_CHUNK) want = ASSET_CHUNK;
+    int n = read(job.fd, job.buf + job.off, want);
+    if (n != want) {                                           // bozuk/kisa dosya: bir daha denenmez
+        if (job.face) job.g->faceSt = ASSET_MISSING; else job.g->bgSt = ASSET_MISSING;
+        assetAbort();
+        return 1;
+    }
+    job.off += n;
+    if (job.off < job.size) return 1;
+    close(job.fd);
+    job.fd = -1;
+    if (job.face) {
+        DC_FlushRange(job.buf, job.size);                      // DMA ile VRAM'e gidecek
+        job.g->face = job.buf; job.g->faceSt = ASSET_OK;
+    } else { job.g->bg = (u16 *)job.buf; job.g->bgSt = ASSET_OK; }
+    return 1;
 }
 
 // ------------------------------------------------------------------ dokular
@@ -490,8 +522,6 @@ static void loadTextures(void)
     for (int i = 0; i < 8; i++) white8[i] = C_WHITE;
     glLoadSpriteSet(fontS, FONT_S_N, font_s_coords, GL_RGB8_A5, TEXTURE_SIZE_256, TEXTURE_SIZE_128,
                     TEXGEN_OFF, 8, white8, font_s_tex);
-    glLoadSpriteSet(fontL, FONT_L_N, font_l_coords, GL_RGB8_A5, TEXTURE_SIZE_256, TEXTURE_SIZE_256,
-                    TEXGEN_OFF, 8, white8, font_l_tex);
     {
         static u16 wpal[8];
         for (int i = 0; i < 8; i++) wpal[i] = C_WHITE;
@@ -501,6 +531,8 @@ static void loadTextures(void)
     }
     glLoadTileSet(dotImg, 32, 32, 32, 32, GL_RGB8_A5, TEXTURE_SIZE_32, TEXTURE_SIZE_32,
                   TEXGEN_OFF, 8, white8, dot_tex);
+    glLoadTileSet(glowImg, 128, 128, 128, 128, GL_RGB8_A5, TEXTURE_SIZE_128, TEXTURE_SIZE_128,
+                  TEXGEN_OFF, 8, white8, glow_tex);
     glLoadTileSet(gbCartImg, 128, 128, 128, 128, GL_RGB256, TEXTURE_SIZE_128, TEXTURE_SIZE_128,
                   TEXGEN_OFF | GL_TEXTURE_COLOR0_TRANSPARENT, 256, gbcart_pal, gbcart_tex);
     glLoadTileSet(dsCartImg, 128, 128, 128, 128, GL_RGB256, TEXTURE_SIZE_128, TEXTURE_SIZE_128,

@@ -45,3 +45,17 @@ source/_io_part.txt
 tools/ds_options.py
 tools/ds_options2.py
 tools/assemble.py
+
+# --- 3D models: your own additions stay on your computer. To share one (only if its licence allows it): git add -f
+models/custom/*
+!models/custom/README.md
+models/incoming/
+tools/_src/
+
+# --- Test files
+test_tools/
+test_card/
+test_shots/
+bench_build/
+.venv/
+/*.nds

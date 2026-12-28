@@ -1,0 +1,36 @@
+
+// ================================================================== Pokemon Platinum: Giratina
+// Model ve iskelet kullanicinin GLB dosyasindan (giratina.scn, tools/cast.py), hareketler tools/golge.py. Golgeden kara bir siluet
+// olarak yukselir, kanatlarini acar, isik sonra gelir; bekleme, kukreme (act) ve arada basini uzatip kanat cirpma (act2). Arka plan, gozler ve kukreme halkasi: _boss.txt
+static void giDraw(void)
+{
+    bossEyeA = 0;
+    if (bossK <= 0 || bossT <= BOSS_WAIT + 24) return;
+    float up = bossSpan(24, 88), rise = easeOut(up) * easeInOut(bossK), full = bossSpan(100, BOSS_FULL), t = frame / 60.0f;
+    if (rise < 0.02f) return;
+    float rt = ROAR_LEN - bossRoar, hit = bossRoar > 0 ? easeInOut(span(rt, 24, 34)) * (1 - easeInOut(span(rt, 60, 84))) : 0;
+    float lit = (bossOut ? bossK * bossK : 1) * easeInOut(full), S = 0.70f, y0 = (96 - bossFeetY()) * -BOSS_Z / (CAM_F * 96);
+    float x = BOSS_X + 0.05f + hit * 0.015f * ((frame & 2) ? 1 : -1), sy = S * rise, sx = S * (1 + 0.5f * (1 - rise));
+    float yaw = -42 + 5 * sinf_(t * 0.5f), c = cosLerp(deg(yaw)) / 4096.0f, s = sinLerp(deg(yaw)) / 4096.0f;
+    int tex = actTex(0), e = (int)(16 * lit), d = (int)(31 * lit);
+    chD = &chDef[0]; chClip(CL_IDLE, t, chM);
+    float en = (bossT - BOSS_WAIT - 24) / 60.0f, cyc = bossCyc();
+    if (en < 2.4f) chBlend(CL_RUN, en < 2.2f ? en : 2.2f, 1 - clampf((en - 2.0f) / 0.4f, 0, 1));                 // giris
+    if (bossRoar > 0) chBlend(CL_ACT, rt / 60.0f, span(rt, 0, 8) * (1 - span(rt, ROAR_LEN - 10, ROAR_LEN)));
+    else for (int i = 0; i < 2; i++) {                            // dongude iki kez
+        float a = cyc - (i ? 400 : 110), l = chLen(CL_ACT2) * 60;
+        if (cyc >= 0 && a >= 0 && a < l) chBlend(CL_ACT2, a / 60.0f, span(a, 0, 12) * (1 - span(a, l - 12, l)));
+    }
+    chLight();
+    glMaterialf(GL_DIFFUSE, RGB15(d, d, d)); glMaterialf(GL_EMISSION, RGB15(e, e, e));      // golgeden cikar: once kapkara
+    if (tex >= 0) {
+        glPushMatrix();
+        glTranslatef32(floattof32(x), floattof32(y0), floattof32(BOSS_Z)); glRotateYi(deg(yaw));
+        glScalef32(floattof32(sx), floattof32(sy), floattof32(sx));
+        chCall(1, tex);
+        glPopMatrix(1);
+    }
+    float o[3]; chPoint(chD->head, 0, chD->ey, chD->ez, o);        // gozler kafayla birlikte gider
+    project(x + (c * o[0] + s * o[2]) * sx, y0 + o[1] * sy, BOSS_Z + (-s * o[0] + c * o[2]) * sx, &bossEyeX, &bossEyeY);
+    bossEyeA = tex >= 0 ? bossSpan(58, 70) * bossK * (1 - full) : 0;
+}

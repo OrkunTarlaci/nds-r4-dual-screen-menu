@@ -1,65 +1,74 @@
-
-// ================================================================== alt ekran: yazilimla cizilen 16 bit tuval
-static u16 fbMain[256 * 192] __attribute__((aligned(4)));   // ekrandaki tuval
-static u16 *fb = fbMain;                                      // cizim hedefi
+// ================================================================== ust ekran: katmanli yazilim cizimi
+// Zemin (bulanik kapak, iki resim arasinda erime) + sabit katman (saat, tus ipuclari) + icerik katmani
+// (simge, baslik; kayarak ve solarak degisir). Yalniz degisen satirlar yeniden hesaplanir ve kopyalanir.
+#define SW 256
+#define SH 192
+#define CT_Y0 20                                             // icerik katmaninin ekrandaki ilk satiri
+#define CT_H  144
+static u16 fbMain[SW * SH] __attribute__((aligned(32)));     // ekrandaki goruntunun kopyasi
 static u16 *subVram;
-static int subDirty = 1;
-static int liftLv = 0;                                      // ekstra parlaklik: goruntu beyaza dogru acilir (0..16)
-static int subBright = 0, subBrightSet = 0;                 // ust ekran parlaklik (0..16 karartma), VBlank'te yazilir
-static int clipY0 = 0, clipY1 = 191;
+static int dirtY0 = 0, dirtY1 = SH - 1;                      // VRAM'e gidecek satirlar (y0 > y1: yok)
+static int subFade = 0, subFadeSet = 0;                      // ust ekran karartma 0..16 (oyun baslatirken)
 
-static inline u16 blend15(u16 d, u16 c, int a)
+static void markDirty(int y0, int y1)
 {
-    // uc kanal tek carpimla: R 0-4, B 10-14, G 21-25 (aralarda tasma payi)
-    u32 A = a + (a >> 4);                           // 0..31 -> 0..32
-    u32 x = (d | ((u32)d << 16)) & 0x03E07C1F;
-    u32 y = (c | ((u32)c << 16)) & 0x03E07C1F;
-    u32 r = ((x * (32 - A) + y * A) >> 5) & 0x03E07C1F;
-    return (u16)(r | (r >> 16)) | BIT(15);
+    if (y0 < dirtY0) dirtY0 = y0;
+    if (y1 > dirtY1) dirtY1 = y1;
 }
 
-static void fbFill(int x0, int y0, int x1, int y1, u16 c)
+// Kare sonu. Sira onemli: once doku (3B motor VBlank'in ortasinda okumaya baslar), sonra ust ekran
+static void endFrame2(void)
 {
-    if (x0 < 0) x0 = 0;
-    if (x1 > 255) x1 = 255;
-    if (y0 < clipY0) y0 = clipY0;
-    if (y1 > clipY1) y1 = clipY1;
-    if (x0 > x1 || y0 > y1) return;
-    c |= BIT(15);
-    u32 cc = c | ((u32)c << 16);
-    for (int y = y0; y <= y1; y++) {
-        u16 *row = fb + y * 256;
-        int x = x0;
-        if (x & 1) row[x++] = c;                     // 4 bayt hizasina gel
-        int count = x1 - x + 1;
-        u32 *w = (u32 *)(row + x);
-        for (int n = count >> 1; n > 0; n--) *w++ = cc;
-        if (count & 1) row[x1] = c;
+    glFlush(GL_TRANS_MANUALSORT);
+    swiWaitForVBlank();
+    faceUpload();
+    if (dirtY0 <= dirtY1) {
+        u32 n = (dirtY1 - dirtY0 + 1) * SW * 2;
+        DC_FlushRange(fbMain + dirtY0 * SW, n);
+        dmaCopyWords(3, fbMain + dirtY0 * SW, subVram + dirtY0 * SW, n);
+        dirtY0 = SH; dirtY1 = -1;
+    }
+    if (subFadeSet) { REG_MASTER_BRIGHT_SUB = subFade ? (2 << 14) | subFade : 0; subFadeSet = 0; }
+    frame++;
+}
+
+// ---- katman: piksel = onceden carpilmis renk (SPREAD_M duzeni) | alfa (0..32) << 26
+typedef struct { u32 *px; int y0, h; u8 *mn, *mx; } Layer;   // mn/mx: satirdaki dolu aralik (mn > mx: bos)
+#define LAYER(name, Y0, H) \
+    static u32 name##Px[SW * (H)]; static u8 name##Mn[H], name##Mx[H]; \
+    static Layer name = { name##Px, Y0, H, name##Mn, name##Mx }
+LAYER(lyA, CT_Y0, CT_H);
+LAYER(lyB, CT_Y0, CT_H);
+LAYER(lyTop, 0, 19);
+LAYER(lyBot, 166, 26);
+static Layer *ly = &lyA;                                     // cizim hedefi
+
+static void lyClear(Layer *l)
+{
+    for (int y = 0; y < l->h; y++) {
+        if (l->mn[y] <= l->mx[y]) memset(l->px + y * SW + l->mn[y], 0, (l->mx[y] - l->mn[y] + 1) * 4);
+        l->mn[y] = 255; l->mx[y] = 0;
     }
 }
-
-static void fbBlend(int x0, int y0, int x1, int y1, u16 c, int a)
+static inline void lyPx(u32 *p, u32 c, int a)                // a: 0..32
 {
-    if (a <= 0) return;
-    if (a >= 31) { fbFill(x0, y0, x1, y1, c); return; }
+    u32 o = *p;
+    int A = o >> 26;
+    *p = (((o & SPREAD_M) * (32 - a) + c * a) >> 5 & SPREAD_M) | (u32)(a + ((A * (32 - a)) >> 5)) << 26;
+}
+ARM_CODE static void lySpan(int x0, int x1, int y, u16 col, int a)
+{
+    y -= ly->y0;
     if (x0 < 0) x0 = 0;
-    if (x1 > 255) x1 = 255;
-    if (y0 < clipY0) y0 = clipY0;
-    if (y1 > clipY1) y1 = clipY1;
-    u32 A = a + (a >> 4), IA = 32 - A;
-    u32 cy = ((c | ((u32)c << 16)) & 0x03E07C1F) * A;
-    for (int y = y0; y <= y1; y++) {
-        u16 *row = fb + y * 256;
-        for (int x = x0; x <= x1; x++) {
-            u32 d = row[x];
-            u32 v = (((((d | (d << 16)) & 0x03E07C1F) * IA + cy) >> 5) & 0x03E07C1F);
-            row[x] = (u16)(v | (v >> 16)) | BIT(15);
-        }
-    }
+    if (x1 > SW - 1) x1 = SW - 1;
+    if (y < 0 || y >= ly->h || x0 > x1 || a <= 0) return;
+    if (x0 < ly->mn[y]) ly->mn[y] = x0;
+    if (x1 > ly->mx[y]) ly->mx[y] = x1;
+    u32 c = spread(col), *p = ly->px + y * SW + x0;
+    for (int n = x1 - x0 + 1; n > 0; n--) lyPx(p++, c, a);
 }
 
-// Yuvarlak koseli dikdortgen (yumusak kenarli)
-static u8 insetTab[13][13][2];      // [yaricap][kenardan satir] = {tam piksel, kesir 0..31}
+static u8 insetTab[13][13][2];      // [yaricap][kenardan satir] = {tam piksel, kesir 0..32}
 static void initInsetTab(void)
 {
     for (int r = 1; r <= 12; r++)
@@ -67,101 +76,177 @@ static void initInsetTab(void)
             float dy = r - k - 0.5f;
             float in = r - sqrtf(clampf(r * r - dy * dy, 0, r * r));
             insetTab[r][k][0] = (u8)in;
-            insetTab[r][k][1] = (u8)((in - (int)in) * 31);
+            insetTab[r][k][1] = (u8)((in - (int)in) * 32);
         }
 }
-
-static void fbRound(int x0, int y0, int x1, int y1, int r, u16 c, int a)
+static void lyRound(int x0, int y0, int x1, int y1, int r, u16 c, int a)       // yumusak kenarli kutu
 {
     if (r > 12) r = 12;
-    if (r * 2 > y1 - y0) r = (y1 - y0) / 2;
+    if (r * 2 > y1 - y0 + 1) r = (y1 - y0 + 1) / 2;
     for (int y = y0; y <= y1; y++) {
-        if (y < clipY0 || y > clipY1) continue;
-        int k = -1;
-        if (y < y0 + r) k = y - y0;
-        else if (y > y1 - r) k = y1 - y;
-        int in = 0, fr = 0;
-        if (k >= 0 && r > 0) { in = insetTab[r][k][0]; fr = insetTab[r][k][1]; }
-        int xi0 = x0 + in, xi1 = x1 - in;
-        if (xi0 > xi1) continue;
-        int ea = (a * (31 - fr)) >> 5;            // kenar yumusatma
-        fbBlend(xi0, y, xi0, y, c, ea);
-        fbBlend(xi1, y, xi1, y, c, ea);
-        if (xi1 - xi0 > 1) fbBlend(xi0 + 1, y, xi1 - 1, y, c, a);
+        int k = y - y0 < y1 - y ? y - y0 : y1 - y, in = 0, fr = 0;
+        if (k < r) { in = insetTab[r][k][0]; fr = insetTab[r][k][1]; }
+        lySpan(x0 + in, x0 + in, y, c, a * (32 - fr) >> 5);
+        lySpan(x1 - in, x1 - in, y, c, a * (32 - fr) >> 5);
+        lySpan(x0 + in + 1, x1 - in - 1, y, c, a);
     }
 }
-
-static int fbTextW(int large, const char *s) { return textWidth(large, s); }
-
-static void fbText(int large, int x, int y, const char *s, u16 color, int a, int align)
+static void lyFill(int x0, int y0, int x1, int y1, u16 c, int a)
 {
-    const u8 *tex = large ? font_l_tex : font_s_tex;
-    const u16 *crd = large ? font_l_coords : font_s_coords;
-    const u8 *adv = large ? font_l_adv : font_s_adv;
-    if (align == 1) x -= fbTextW(large, s) / 2;
-    else if (align == 2) x -= fbTextW(large, s);
+    for (int y = y0; y <= y1; y++) lySpan(x0, x1, y, c, a);
+}
+
+ARM_CODE static void lyText(int f, int x, int y, const char *s, u16 color, int a, int align)
+{
+    static const u8 *const texs[3] = { font_s_tex, font_l_tex, font_m_tex };
+    static const u16 *const crds[3] = { font_s_coords, font_l_coords, font_m_coords };
+    const u8 *tex = texs[f], *adv = fontAdv[f];
+    if (align) x -= align == 1 ? textWidth(f, s) / 2 : textWidth(f, s);
+    u32 c = spread(color);
+    y -= ly->y0;
     while (*s) {
         int gi = glyphIndex(nextCodepoint(&s));
-        int gx = crd[gi * 4], gy = crd[gi * 4 + 1], gw = crd[gi * 4 + 2], gh = crd[gi * 4 + 3];
-        if (gi != 0)
+        const u16 *q = crds[f] + gi * 4;
+        int gw = q[2], gh = q[3];
+        if (gi != 0 && x >= 0 && x + gw < SW)
             for (int j = 0; j < gh; j++) {
                 int yy = y + j;
-                if (yy < clipY0 || yy > clipY1) continue;
+                if (yy < 0 || yy >= ly->h) continue;
+                const u8 *t = tex + (q[1] + j) * 256 + q[0];
+                u32 *d = ly->px + yy * SW + x;
+                int hit = 0;
                 for (int i = 0; i < gw; i++) {
-                    int xx = x + i;
-                    if (xx < 0 || xx > 255) continue;
-                    int al = tex[(gy + j) * 256 + gx + i] >> 3;
-                    if (al) fb[yy * 256 + xx] = blend15(fb[yy * 256 + xx], color, (al * a) >> 5);
+                    int al = t[i] >> 3;
+                    if (al) { al += al >> 4; lyPx(d + i, c, al * a >> 5); hit = 1; }
+                }
+                if (hit) {
+                    if (x < ly->mn[yy]) ly->mn[yy] = x;
+                    if (x + gw - 1 > ly->mx[yy]) ly->mx[yy] = x + gw - 1;
                 }
             }
         x += adv[gi];
     }
 }
-
-static void fbIcon(int x, int y, const u16 *icon)
+// yumusak golgeli yazi: renkli zeminde okunakli
+static void lyTextS(int f, int x, int y, const char *s, u16 color, int align)
 {
-    for (int j = 0; j < 32; j++) {
-        int yy = y + j;
-        if (yy < clipY0 || yy > clipY1) continue;
-        for (int i = 0; i < 32; i++) {
-            u16 c = icon[j * 32 + i];
-            if ((c & BIT(15)) && x + i >= 0 && x + i < 256) fb[yy * 256 + x + i] = c;
+    lyText(f, x + 1, y + 1, s, C_BLACK, 20, align);
+    lyText(f, x, y, s, color, 32, align);
+}
+
+// ---- zemin: 128x96 resim -> 256x192 (ara pikseller komsularin ortalamasi). Buyutulmus hali saklanir;
+// icerik kayarken yalniz kopyalanir. Yeni resme erime iki karede bir adim ilerler.
+static u16 bgCur[BG_W * BG_H] __attribute__((aligned(32))), bgTo[BG_W * BG_H] __attribute__((aligned(32)));
+static u16 bgFull[SW * SH] __attribute__((aligned(32)));
+#define BG_STEPS 8
+static int bgStep = BG_STEPS, bgHalf = 0;                   // bgStep = BG_STEPS: erime bitti
+static int ctX = 0, ctA = 0;                                // icerigin kaymasi (px) ve gorunurlugu (0..32)
+static Layer *ctShow = &lyA;                                // ekrandaki icerik
+
+// bir sozcukte iki piksel; bit 15 korunur
+#define AVG_M 0x7BDE7BDEu
+static inline u32 avgDn(u32 p, u32 q) { return (p & q) + (((p ^ q) & AVG_M) >> 1); }
+static inline u32 avgUp(u32 p, u32 q) { return (p | q) - (((p ^ q) & AVG_M) >> 1); }
+ITCM_CODE ARM_CODE static void bgMix(u32 *d, const u32 *b, int n)              // d = (3d + b) / 4
+{
+    for (; n > 0; n -= 4, d += 4, b += 4) {
+        u32 p = d[0], q = d[1], r = d[2], t = d[3];
+        d[0] = avgUp(p, avgDn(p, b[0]));
+        d[1] = avgDn(q, avgUp(q, b[1]));
+        d[2] = avgUp(r, avgDn(r, b[2]));
+        d[3] = avgDn(t, avgUp(t, b[3]));
+    }
+}
+ITCM_CODE ARM_CODE static void expandRow(u32 *d, const u16 *a)
+{
+    u32 q = a[0];
+    for (int x = 1; x < BG_W; x++) {
+        u32 n = a[x];
+        *d++ = q | ((q & n) + (((q ^ n) & 0x7BDE) >> 1)) << 16;
+        q = n;
+    }
+    *d = q | q << 16;
+}
+ITCM_CODE ARM_CODE static void midRow(u32 *d, const u32 *a, const u32 *b)
+{
+    for (int n = SW / 8; n > 0; n--, d += 4, a += 4, b += 4) {
+        u32 p = a[0], q = a[1], r = a[2], t = a[3];
+        d[0] = avgDn(p, b[0]); d[1] = avgDn(q, b[1]); d[2] = avgDn(r, b[2]); d[3] = avgDn(t, b[3]);
+    }
+}
+static void bgEven(void) { for (int y = 0; y < BG_H; y++) expandRow((u32 *)(bgFull + y * 2 * SW), bgCur + y * BG_W); }
+static void bgOdd(void)
+{
+    for (int y = 1; y < SH - 1; y += 2) midRow((u32 *)(bgFull + y * SW), (u32 *)(bgFull + (y - 1) * SW), (u32 *)(bgFull + (y + 1) * SW));
+    memcpy(bgFull + (SH - 1) * SW, bgFull + (SH - 2) * SW, SW * 2);
+}
+ITCM_CODE ARM_CODE static void overRow(u16 *d, const u32 *s, int n, int ga)
+{
+    if (ga >= 32) {
+        for (; n > 0; n--, d++) {
+            u32 p = *s++;
+            if (!p) continue;
+            int A = p >> 26;
+            *d = unspread(A >= 32 ? p & SPREAD_M : (p & SPREAD_M) + ((spread(*d) * (32 - A) >> 5) & SPREAD_M)) | BIT(15);
         }
+        return;
+    }
+    for (; n > 0; n--, d++) {
+        u32 p = *s++;
+        if (!p) continue;
+        int A = (p >> 26) * ga >> 5;
+        *d = unspread((((p & SPREAD_M) * ga >> 5) & SPREAD_M) + ((spread(*d) * (32 - A) >> 5) & SPREAD_M)) | BIT(15);
     }
 }
-
-static void subPresent(void)
+static void overLayer(u16 *line, const Layer *l, int y, int dx, int ga)
 {
-    DC_FlushRange(fbMain, sizeof(fbMain));
-    dmaCopyWords(3, fbMain, subVram, sizeof(fbMain));
+    y -= l->y0;
+    if (y < 0 || y >= l->h || l->mn[y] > l->mx[y] || ga <= 0) return;
+    int x0 = l->mn[y], x1 = l->mx[y];
+    if (x0 + dx < 0) x0 = -dx;
+    if (x1 + dx > SW - 1) x1 = SW - 1 - dx;
+    if (x0 <= x1) overRow(line + x0 + dx, l->px + y * SW + x0, x1 - x0 + 1, ga);
 }
-
-// Kare sonu: ust ekrani isle, VBlank'te alt ekrani aktar
-static void endFrame2(void)
+static void composite(int y0, int y1)
 {
-    glFlush(GL_TRANS_MANUALSORT);
-    swiWaitForVBlank();
-    if (subDirty) { subPresent(); subDirty = 0; }
-    if (subBrightSet) {                             // gecis karartmasi oncelikli, yoksa ekstra parlaklik
-        REG_MASTER_BRIGHT_SUB = subBright ? (2 << 14) | subBright : (liftLv ? (1 << 14) | liftLv : 0);
-        REG_MASTER_BRIGHT = liftLv ? (1 << 14) | liftLv : 0;
-        subBrightSet = 0;
+    u16 line[SW] __attribute__((aligned(4)));               // yigin DTCM'de: hizli
+    for (int y = y0; y <= y1; y++) {
+        const Layer *l = y < 19 ? &lyTop : y >= 166 ? &lyBot : ctShow;
+        int dx = l == ctShow ? ctX : 0, ga = l == ctShow ? ctA : 32, k = y - l->y0;
+        u16 *d = fbMain + y * SW;
+        const u16 *b = bgFull + y * SW;
+        if (k < 0 || k >= l->h || l->mn[k] > l->mx[k] || ga <= 0) { memcpy(d, b, SW * 2); continue; }
+        // yalniz katmanin dolu araligi hizli bellekte islenir (4 piksele hizali)
+        int x0 = (l->mn[k] + dx) & ~3, x1 = (l->mx[k] + dx + 4) & ~3;
+        x0 = x0 < 0 ? 0 : (x0 > SW ? SW : x0);
+        x1 = x1 < x0 ? x0 : (x1 > SW ? SW : x1);
+        memcpy(d, b, x0 * 2);
+        memcpy(line + x0, b + x0, (x1 - x0) * 2);
+        overLayer(line, l, y, dx, ga);
+        memcpy(d + x0, line + x0, (x1 - x0) * 2);
+        memcpy(d + x1, b + x1, (SW - x1) * 2);
     }
-    frame++;
+    markDirty(y0, y1);
 }
+// VBlank'ten bu yana gecen satir (263 satir = 16,7 ms): kalan sureye gore is yapmak icin
+static inline int elapsed(void) { int v = REG_VCOUNT - SH; return v < 0 ? v + 263 : v; }
 
 // ================================================================== durum
-// Alt ekran (dokunmatik, 3B): kartuslar. Ust ekran (2B tuval): secili oyunun vitrini.
+// Alt ekran (dokunmatik, 3B): kartuslar. Ust ekran: secili oyunun vitrini.
 static int curTab = TAB_NDS;
 static int car[TAB_N][MAX_GAMES];
 static int carN[TAB_N];
 static int sel[TAB_N];
+static int orderOf[MAX_GAMES];                              // oyunun bolumundeki sirasi
 
 static void buildLists(void)
 {
     memset(carN, 0, sizeof(carN));
     for (int i = 0; i < gameCount; i++)
-        if (!games[i].sep) car[games[i].tab][carN[games[i].tab]++] = i;
+        if (!games[i].sep) {
+            orderOf[i] = carN[games[i].tab];
+            car[games[i].tab][carN[games[i].tab]++] = i;
+        }
     memset(sel, 0, sizeof(sel));
 }
 static Game *gameAt(int t, int k) { return &games[car[t][k]]; }
@@ -174,11 +259,21 @@ static const char *tabLong[TAB_N] = { "Nintendo DS oyunları", "Game Boy Advance
 static const char *tabName[TAB_N] = { "NDS", "GBA", "GB" };
 
 // ================================================================== alt ekran: 3B kartuslar (dokunmatik)
+static float flowVel = 0;                                   // seridin hizi: kartuslar harekete dogru hafif yatar
+static int introDir = 1;                                    // bolum degisince kartuslar hangi yandan gelsin
+
 static void flow(float pos, float introF, float explode, int skipCenter, int bump)
 {
     int n = carN[curTab];
     if (!n) return;
     int center = (int)(pos + 0.5f);
+    // net yuzler: once ortadaki, sonra gidilen yondeki komsu, sonra digeri
+    int fw = flowVel < 0 ? -1 : 1;
+    const Game *want[3] = { gameAt(curTab, center),
+                            center + fw >= 0 && center + fw < n ? gameAt(curTab, center + fw) : NULL,
+                            center - fw >= 0 && center - fw < n ? gameAt(curTab, center - fw) : NULL };
+    faceWant(want, 3);
+    float lean = clampf(flowVel * 70, -14, 14);
     for (int d = 3; d >= 0; d--) {
         for (int side = -1; side <= 1; side += 2) {
             if (d == 0 && side == 1) continue;
@@ -195,30 +290,35 @@ static void flow(float pos, float introF, float explode, int skipCenter, int bum
             int refl = (int)(9 - near * 3 - far * 2);
             float sg = off < 0 ? -1.0f : 1.0f;
             float c = clampf(1 - ao * 2, 0, 1);
+            p.ry += lean;
             if (c > 0) {
                 p.ry += sinf_(frame / 110.0f) * 5 * c;
                 p.rx += sinf_(frame / 83.0f) * 2.5f * c;
                 p.y += sinf_(frame / 52.0f) * 0.03f * c;
                 p.s *= 1 + 0.05f * sinf_(bump / 12.0f * 3.14159f) * c;
             }
-            float ik = easeOut5(span(introF, ao * 5, 30 + ao * 5));
-            if (ik < 1) {
-                p.x += (1 - ik) * 4.2f;
+            if (introF < 60) {
+                float ik = easeOut5(span(introF, ao * 5, 30 + ao * 5));
+                p.x += (1 - ik) * 4.2f * introDir;
                 p.z -= (1 - ik) * 1.2f;
-                p.ry -= (1 - ik) * 110;
+                p.ry -= (1 - ik) * 110 * introDir;
                 a = (int)(a * clampf(ik * 2.5f, 0, 1));
             }
-            if (explode > 0 && ao > 0.3f) {
+            p.x -= (BOSS_SHIFT * bossE - bossQuake * 0.016f) * c; p.rz += bossQuake * 0.6f * c;                  // ozel sahne: kartus yana cekilir, komsular dagilir
+            if (bossE > explode && ao > 0.3f) {
+                p.x += sg * bossE * 2.4f;
+                a = (int)(a * clampf(1 - bossE * 1.6f, 0, 1));
+            } else if (explode > 0 && ao > 0.3f) {
                 p.x += sg * explode * 3.0f;
                 p.z -= explode * 1.5f;
                 a = (int)(a * (1 - explode));
             }
-            cart3D(gameAt(curTab, i), p, col, a, -1, a >= 31 ? refl : 0);
+            cart3D(gameAt(curTab, i), p, col, a, a >= 31 ? refl : 0);
         }
     }
 }
 
-// alt ekranin ust kenari: bolum dugmeleri (dokunulur)
+// alt ekranin ust kenari: bolum dugmeleri (dokunulur); renkli isaret yeni bolume kayar
 static void tabRect(int t, int *x0, int *x1)
 {
     int w = 60, sx = 128 - (w * TAB_N) / 2;
@@ -227,73 +327,59 @@ static void tabRect(int t, int *x0, int *x1)
 }
 static void bottomOverlay(float a)
 {
+    static float mark = -1;
+    if (mark < 0) mark = curTab;
+    mark += (curTab - mark) * 0.28f;
     if (a <= 0) return;
     int A = (int)(31 * a);
     u16 t = vivid(tintCur, 0.85f);
     int sx0, sx1, ex0, ex1;
     tabRect(0, &sx0, &sx1);
     tabRect(TAB_N - 1, &ex0, &ex1);
-    roundBox(sx0 - 3, 3, ex1 + 3, 21, RGB15(4, 5, 8), (int)(26 * a));
+    pill(sx0 - 3, 3, ex1 + 3, 21, RGB15(4, 5, 8), (int)(26 * a));
+    int mx = sx0 + (int)(mark * 60 + 0.5f);
+    pill(mx + 1, 5, mx + 58, 19, mixI(t, C_BLACK, 11), A);
     for (int k = 0; k < TAB_N; k++) {
         int x0, x1;
         tabRect(k, &x0, &x1);
         char lbl[16];
         snprintf(lbl, sizeof(lbl), "%s %d", tabName[k], tabCount[k]);
-        if (k == curTab) {
-            pill(x0 + 2, 5, x1 - 2, 19, mixColor(t, C_BLACK, 0.3f), A);
-            drawText(0, (x0 + x1) / 2, 4, lbl, C_WHITE, A, 1);
-        } else drawText(0, (x0 + x1) / 2, 4, lbl, C_MUTED, A, 1);
+        float on = clampf(1 - fabsf(mark - k), 0, 1);
+        drawText(0, (x0 + x1) / 2, 4, lbl, mixColor(RGB15(20, 22, 25), C_WHITE, on), A, 1);
     }
     // alt ipucu
     drawText(0, 128, 177, carN[curTab] ? "Kaydır: seç   •   Ortadakine dokun: oyna" : "Bu bölümde oyun yok",
-             C_MUTED, (int)(A * 0.8f), 1);
+             RGB15(20, 22, 25), (int)(A * 0.85f), 1);
 }
 
-// ================================================================== ust ekran: vitrin (yazilimla cizilir)
-static u16 page[256 * 192];          // yeni sayfa (gecis icin)
-static u16 prevPage[256 * 192];      // eski sayfa
-
-static void fbBlitMask(int x, int y, int w, int h, const u16 *src)
-{
-    for (int j = 0; j < h; j++) {
-        int yy = y + j;
-        if (yy < clipY0 || yy > clipY1) continue;
-        u16 *d = fb + yy * 256;
-        const u16 *s = src + j * w;
-        for (int i = 0; i < w; i++) {
-            int xx = x + i;
-            if (xx >= 0 && xx < 256 && (s[i] & BIT(15))) d[xx] = s[i];
-        }
-    }
-}
-
-// kelimelere gore satira bol
-static int wrapText(int large, const char *s, char lines[3][64], int maxW, int maxLines)
+// ================================================================== ust ekran: vitrin
+// kelimelere gore satira bol; sigmayan kelime kalirsa son satir "..." ile biter ve *over = 1
+static int wrapText(int f, const char *s, char lines[4][72], int maxW, int maxLines, int *over)
 {
     int n = 0;
-    char buf[80];
-    strncpy(buf, s, 79);
-    buf[79] = 0;
-    char *p = buf;
-    while (*p && n < maxLines) {
-        char line[64] = "";
-        while (*p) {
-            char *sp = strchr(p, ' ');
-            int len = sp ? sp - p : (int)strlen(p);
-            char cand[96];
-            snprintf(cand, sizeof(cand), "%s%s%.*s", line, line[0] ? " " : "", len, p);
-            if (textWidth(large, cand) > maxW && line[0]) break;
-            strncpy(line, cand, 63);
-            p += len;
-            while (*p == ' ') p++;
+    *over = 0;
+    while (*s && n < maxLines) {
+        char line[72] = "";
+        while (*s) {
+            const char *sp = strchr(s, ' ');
+            int len = sp ? sp - s : (int)strlen(s);
+            char cand[160];
+            snprintf(cand, sizeof(cand), "%s%s%.*s", line, line[0] ? " " : "", len, s);
+            if (line[0] && textWidth(f, cand) > maxW) break;
+            snprintf(line, sizeof(line), "%.71s", cand);
+            s += len;
+            while (*s == ' ') s++;
         }
-        if (!line[0]) break;
-        if (n == maxLines - 1 && *p) {
-            char tmp[160];
-            snprintf(tmp, sizeof(tmp), "%s %s", line, p);
-            fitText(large, line, tmp, maxW);
-            p += strlen(p);
+        if (n == maxLines - 1 && *s) {
+            char tmp[90];
+            snprintf(tmp, sizeof(tmp), "%.70s %.16s", line, s);
+            *over = 1;
+            char fit[96];
+            fitText(f, fit, tmp, maxW);
+            snprintf(line, sizeof(line), "%.71s", fit);
+            s += strlen(s);
         }
+        if (textWidth(f, line) > maxW) *over = 1;               // tek kelime bile sigmadi
         strcpy(lines[n++], line);
     }
     return n;
@@ -303,227 +389,270 @@ static void drawStatusTop(void)
 {
     static const char *gun[7] = { "Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt" };
     static const char *ay[12] = { "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara" };
+    ly = &lyTop;
+    lyClear(ly);
     time_t now = time(NULL);
     struct tm *t = localtime(&now);
     char clk[8], dt[24];
-    snprintf(clk, sizeof(clk), "%02d:%02d", t->tm_hour, t->tm_min);
-    snprintf(dt, sizeof(dt), "%s %d %s", gun[t->tm_wday % 7], t->tm_mday, ay[t->tm_mon % 12]);
-    fbText(0, 8, 2, "Nintendo", C_TEXT, 31, 0);
-    fbText(0, 8 + fbTextW(0, "Nintendo") + 3, 2, "DS", C_ACCENT, 31, 0);
+    snprintf(clk, sizeof(clk), "%02d:%02d", t->tm_hour % 24, t->tm_min % 60);
+    snprintf(dt, sizeof(dt), "%d %s %s", t->tm_mday, ay[t->tm_mon % 12], gun[t->tm_wday % 7]);
+    lyTextS(FS, 8, 2, "Nintendo", C_TEXT, 0);
+    lyTextS(FS, 8 + textWidth(FS, "Nintendo") + 3, 2, "DS", RGB15(14, 22, 31), 0);
     // pil: DS yalnizca yuksek/dusuk bildirir
-    static u32 bat = 0;
     static int lowSince = -1;
-    bat = getBatteryLevel() | 0x100;
+    u32 bat = getBatteryLevel();
     int lvl = bat & BATTERY_LEVEL_MASK, chg = (bat & BATTERY_CHARGER_CONNECTED) != 0;
     if (lvl <= 3 && !chg) { if (lowSince < 0) lowSince = frame; } else lowSince = -1;
     int stage = lvl >= 11 ? 3 : (lvl >= 7 ? 2 : ((lvl >= 3 && (lowSince < 0 || frame - lowSince < 36000)) ? 1 : 0));
     if (chg) stage = 3;
     static const u16 fillCol[4] = { RGB15(17, 2, 5), RGB15(31, 8, 6), RGB15(31, 25, 4), RGB15(11, 27, 13) };
-    static const int fillW[4] = { 3, 6, 11, 16 };
+    static const int fillW[4] = { 3, 6, 11, 15 };
     int x = 228, y = 5;
-    fbRound(x, y, x + 19, y + 9, 2, C_MUTED, 31);
-    fbFill(x + 1, y + 1, x + 18, y + 8, RGB15(1, 1, 3));
-    fbFill(x + 20, y + 3, x + 21, y + 6, C_MUTED);
-    fbFill(x + 2, y + 2, x + 1 + fillW[stage], y + 7, fillCol[stage]);
+    lyRound(x, y, x + 19, y + 9, 3, RGB15(23, 25, 28), 32);
+    lyRound(x + 1, y + 1, x + 18, y + 8, 2, RGB15(1, 1, 3), 32);
+    lyFill(x + 20, y + 3, x + 21, y + 6, RGB15(23, 25, 28), 32);
+    lyRound(x + 2, y + 2, x + 2 + fillW[stage], y + 7, 1, fillCol[stage], 32);
     int bx = x - 6;
-    fbText(0, bx, 2, clk, C_TEXT, 31, 2);
-    bx -= fbTextW(0, clk) + 6;
-    fbText(0, bx, 2, dt, C_MUTED, 31, 2);
+    lyTextS(FS, bx, 2, clk, C_TEXT, 2);
+    bx -= textWidth(FS, clk) + 7;
+    lyTextS(FS, bx, 2, dt, RGB15(22, 24, 27), 2);
 }
 
-// vitrin sayfasini 'fb' uzerine ciz
+static void drawHints(const char *msg)                          // msg: tus ipuclari yerine tek satir yazi
+{
+    ly = &lyBot;
+    lyClear(ly);
+    int y = 171;
+    if (msg) { lyTextS(FS, 128, y - 1, msg, C_TEXT, 1); return; }
+    static const struct { const char *k, *t; int w; } H[3] = {
+        { "A", "Oyna", 14 }, { "SELECT", "Parlaklık", 42 }, { "START", "YSMenu", 38 },
+    };
+    int x = 12;
+    for (int i = 0; i < 3; i++) {
+        lyRound(x, y, x + H[i].w - 1, y + 13, 7, i ? RGB15(9, 10, 14) : C_WHITE, 32);
+        lyText(FS, x + H[i].w / 2, y - 1, H[i].k, i ? C_TEXT : C_INK, 32, 1);
+        lyTextS(FS, x + H[i].w + 3, y - 1, H[i].t, i ? RGB15(23, 24, 27) : C_TEXT, 0);
+        x += H[i].w + 3 + textWidth(FS, H[i].t) + 10;
+    }
+}
+
+// 32x32 simgeyi 2 kat buyutur; capraz kenarlari yumusatir (Scale2x)
+static void iconRow2x(const u16 *ic, int sy, u16 *o0, u16 *o1)
+{
+#define IC(xx, yy) ((xx) < 0 || (yy) < 0 || (xx) > 31 || (yy) > 31 ? 0 : ic[(yy) * 32 + (xx)])
+    for (int x = 0; x < 32; x++) {
+        u16 e = IC(x, sy), b = IC(x, sy - 1), d = IC(x - 1, sy), f = IC(x + 1, sy), h = IC(x, sy + 1);
+        o0[x * 2] = d == b && b != f && d != h ? d : e;
+        o0[x * 2 + 1] = b == f && b != d && f != h ? f : e;
+        o1[x * 2] = d == h && d != b && h != f ? d : e;
+        o1[x * 2 + 1] = h == f && d != h && b != f ? f : e;
+    }
+#undef IC
+}
+static void lyPixels(int x, int y, const u16 *s, int n)
+{
+    int run = 0;
+    for (int i = 0; i <= n; i++) {                              // ayni renkli komsular tek seferde
+        if (i < n && i > run && s[i] == s[run]) continue;
+        if (i > run && (s[run] & BIT(15))) lySpan(x + run, x + i - 1, y, s[run] & 0x7FFF, 32);
+        run = i;
+    }
+}
+static void glassPlate(int x0, int y0, int x1, int y1)
+{
+    enum { R = 11 };
+    for (int y = y0; y <= y1 + 5; y++) {
+        int k = y - y0 < y1 - y ? y - y0 : y1 - y, in = 0;
+        if (y > y1 - R) {                                           // golge: yalniz altta ve sagda gorunen kisim
+            int d = y - (y1 - R);
+            for (int q = 0; q < 2; q++) {                           // iki kat: disari dogru acilir
+                int b = d - (q ? 5 : 3);
+                int si = b > 0 ? insetTab[R][b >= R ? 0 : R - b][0] : 0;
+                if (b < R) lySpan(y > y1 ? x0 + 2 + si : x1 - R, x1 + (q ? 3 : 1) - si, y, C_BLACK, 8);
+            }
+        } else if (y > y0 + 6) lySpan(x1 + 1, x1 + 2, y, C_BLACK, 9);
+        if (y > y1) continue;
+        int fr = 0;
+        if (k < R) { in = insetTab[R][k][0]; fr = insetTab[R][k][1]; }
+        lySpan(x0 + in, x0 + in, y, C_WHITE, 14 * (32 - fr) >> 5);
+        lySpan(x1 - in, x1 - in, y, C_WHITE, 14 * (32 - fr) >> 5);
+        if (k == 0) { lySpan(x0 + in + 1, x1 - in - 1, y, C_WHITE, y == y0 ? 18 : 10); continue; }
+        int e = 1;                                                  // cerceve kosede daha genis
+        if (k < R) e = insetTab[R][k - 1][0] - in;
+        if (e < 1) e = 1;
+        lySpan(x0 + in + 1, x0 + in + e, y, C_WHITE, 14);
+        lySpan(x1 - in - e, x1 - in - 1, y, C_WHITE, 14);
+        lySpan(x0 + in + e + 1, x1 - in - e - 1, y, RGB15(8, 8, 11), 16);
+    }
+}
+
+#define PAGE_STAGES 8
+// vitrin sayfasini 'ly' katmanina ciz; kareye dagitmak icin asamali
 static void composeStage(const Game *g, int st)
 {
-    u16 t = vivid(g ? g->tint : tintCur, 0.85f);
-    if (st == 0) {
-    // arka plan: kapagin bulanik hali (128x96 -> 2 kat), yoksa koyu renk gecisi
-    if (g && g->bg) {
-        for (int y = clipY0; y <= clipY1; y++) {          // 2 kat buyutme, 32 bit yazim
-            const u16 *s = g->bg + (y >> 1) * 128;
-            u32 *d = (u32 *)(fb + y * 256);
-            for (int x = 0; x < 128; x++) { u32 c = s[x]; d[x] = c | (c << 16); }
-        }
-    } else {
-        for (int y = 0; y < 192; y++) fbFill(0, y, 255, y, mixColor(mixColor(RGB15(3, 3, 6), t, 0.2f), RGB15(0, 0, 1), y / 191.0f));
-    }
-    // okunabilirlik: ust ve alt kenarlar koyulasir (bulanik arka planda yuklemede bir kez yapildi)
-    if (!(g && g->bg)) {
-        for (int y = 0; y < 18; y++) fbBlend(0, y, 255, y, RGB15(0, 0, 1), 20 - y);
-        for (int y = 124; y < 192; y++) fbBlend(0, y, 255, y, RGB15(0, 0, 1), (y - 124) * 22 / 68);
-    }
-    drawStatusTop();
-    if (!g) fbText(1, 128, 80, "Bu bölümde oyun yok", C_TEXT, 31, 1);
-    return;
-    }
-    if (!g) return;
-    if (st == 1) {
-    // oyunun simgesi (konsol ana menusundeki uygulama simgesi gibi): cam kare icinde 2 kat buyutulmus
-    int ix = 14, iy = 30;
-    if (g->tile) {                                    // GBA/GB: etiketin tamami, yatay cam cerceve
-        int tw = g->tileW, th = g->tileH;
-        int bx = ix, by = iy + (72 - (th + 8)) / 2, bx1 = bx + tw + 8, by1 = by + th + 8;
-        fbRound(bx + 3, by + 4, bx1 + 3, by1 + 4, 10, C_BLACK, 12);          // golge
-        fbRound(bx, by, bx1, by1, 10, C_WHITE, 9);                           // cam
-        fbRound(bx + 1, by + 1, bx1 - 1, by + 2, 2, C_WHITE, 14);            // ust isik
-        for (int y = 0; y < th; y++) {
-            int yy = by + 4 + y;
-            if (yy < clipY0 || yy > clipY1) continue;
-            u16 *d = fb + yy * 256 + bx + 4;
-            const u16 *sr = g->tile + y * tw;
-            for (int x = 0; x < tw; x++) { u16 c = sr[x]; if (c & BIT(15)) d[x] = c; }
-        }
+    if (st == 0) { lyClear(ly); return; }
+    if (!g) {
+        if (st == 1) lyTextS(FL, 128, 78, "Bu bölümde oyun yok", C_TEXT, 1);
         return;
     }
-    fbRound(ix + 3, iy + 4, ix + 75, iy + 76, 12, C_BLACK, 12);              // golge
-    fbRound(ix, iy, ix + 72, iy + 72, 12, C_WHITE, 9);                       // cam
-    fbRound(ix + 1, iy + 1, ix + 71, iy + 2, 2, C_WHITE, 14);                // ust isik
-    if (0) {
-    } else if (g->icon) {
-        for (int y = 0; y < 64; y++) {
-            if (iy + 4 + y < clipY0 || iy + 4 + y > clipY1) continue;
-            u16 *d = fb + (iy + 4 + y) * 256 + ix + 4;
-            const u16 *sr = g->icon + (y >> 1) * 32;
-            for (int x = 0; x < 64; x++) { u16 c = sr[x >> 1]; if (c & BIT(15)) d[x] = c; }
+    u16 t = vivid(g->tint, 0.85f);
+    int ix = 14, iy = 30, cx = 102;
+    if (st == 1) {
+        int h = g->tile ? g->tileH + 8 : 72;
+        glassPlate(ix, iy + (72 - h) / 2, ix + (g->tile ? g->tileW + 7 : 71), iy + (72 + h) / 2 - 1);
+    } else if (st == 2 || st == 3) {
+        int hf = st == 3;
+        if (g->tile) {                                          // GBA/GB: etiketin tamami
+            int y0 = hf ? g->tileH / 2 : 0, y1 = hf ? g->tileH : g->tileH / 2, by = iy + (72 - g->tileH) / 2;
+            for (int y = y0; y < y1; y++) lyPixels(ix + 4, by + y, g->tile + y * g->tileW, g->tileW);
+        } else if (g->icon) {
+            u16 o[2][64];
+            for (int y = hf ? 16 : 0; y < (hf ? 32 : 16); y++) {
+                iconRow2x(g->icon, y, o[0], o[1]);
+                lyPixels(ix + 4, iy + 4 + y * 2, o[0], 64);
+                lyPixels(ix + 4, iy + 5 + y * 2, o[1], 64);
+            }
+        }
+    } else if (st == 4) {
+        // sistem rozeti + baslik: buyuk yaziyla 2 satira sigmazsa orta boy
+        const char *sys = sysName2(g->type);
+        int w1 = textWidth(FS, sys) + 14;
+        lyRound(cx, 27, cx + w1 - 1, 41, 7, mixI(t, C_BLACK, 12), 32);
+        lyText(FS, cx + w1 / 2, 27, sys, C_WHITE, 32, 1);
+    } else if (st < 7) {
+        static int tyEnd;                                       // basligin bittigi yer (sonraki asama icin)
+        char lines[4][72];
+        int ty;
+        if (st == 6) goto info;
+        int over, f = FL, lh = 21, nl = wrapText(FL, g->title, lines, 146, 2, &over);
+        if (over) { f = FM; lh = 17; nl = wrapText(FM, g->title, lines, 146, 4, &over); }
+        ty = 45;
+        for (int i = 0; i < nl; i++, ty += lh) lyTextS(f, cx, ty, lines[i], C_WHITE, 0);
+        tyEnd = ty + 3;
+        return;
+    info:
+        ty = tyEnd;
+        if (g->sub[0]) {
+            char pub[56];
+            fitText(FS, pub, g->sub, 146);
+            lyTextS(FS, cx, ty, pub, RGB15(25, 26, 29), 0);
+            ty += 16;
+        }
+        if (g->hasSave) {
+            lyRound(cx, ty + 5, cx + 6, ty + 11, 3, RGB15(11, 28, 13), 32);
+            lyTextS(FS, cx + 11, ty, "Kayıt var", RGB15(25, 27, 28), 0);
+        }
+    } else {                                                    // alt bant: bolum, sira ve ilerleme cizgisi
+        int k = orderOf[g - games], n = carN[g->tab];
+        char cnt[24];
+        snprintf(cnt, sizeof(cnt), "%d / %d", k + 1, n);
+        lyTextS(FS, 12, 136, tabLong[g->tab], RGB15(25, 26, 29), 0);
+        lyTextS(FS, 243, 136, cnt, C_WHITE, 2);
+        int tw = n > 0 ? 232 / n : 232;
+        if (tw < 14) tw = 14;
+        int tx = 12 + (n > 1 ? (232 - tw) * k / (n - 1) : 0);
+        lyRound(12, 155, 243, 158, 2, C_WHITE, 7);
+        lyRound(tx, 155, tx + tw - 1, 158, 2, t, 32);
+    }
+}
+
+// ---- gecis: eski icerik kayarak solar, yenisi karsi yandan gelir; zemin ayri erir
+enum { TOP_IDLE, TOP_OUT, TOP_IN };
+static struct {
+    int state, t, dir, stage, settle, bgOk;
+    const Game *want, *bgGame;                              // istenen oyun; zemini ekranda olan oyun
+    int minute;
+} top = { .state = TOP_IDLE, .minute = -1, .stage = PAGE_STAGES };
+
+static void topSelect(const Game *g, int dir, int settle)
+{
+    top.want = g;
+    top.dir = dir;
+    top.stage = 0;
+    top.settle = settle;
+    top.bgOk = 0;
+    if (top.state != TOP_OUT) { top.state = TOP_OUT; top.t = 0; }
+}
+
+static void bgStart(const Game *g)                          // zemini g'ye dogru eritmeye basla
+{
+    if (g && g->bg) memcpy(bgTo, g->bg, sizeof(bgTo));
+    else {                                                  // resmi olmayan oyun: renginden gecis
+        u16 t = mixI(RGB15(3, 3, 6), vivid(g ? g->tint : tintCur, 0.85f), 7);
+        for (int y = 0; y < BG_H; y++) {
+            u16 a = mixI(t, C_BG1, y * 32 / BG_H) | BIT(15), b = mixI(t, C_BG1, (y * 32 + 48) / BG_H) | BIT(15);
+            for (int x = 0; x < BG_W; x++) bgTo[y * BG_W + x] = (x ^ y) & 1 ? a : b;
         }
     }
-    return;
-    }
-    // sag: sistem rozeti, iri baslik, yayinci, kayit
-    int cx = 98;
-    if (st == 2) {
-    const char *sys = sysName2(g->type);
-    int w1 = fbTextW(0, sys) + 14;
-    fbRound(cx, 28, cx + w1, 41, 6, mixColor(t, C_BLACK, 0.25f), 31);
-    fbText(0, cx + w1 / 2, 27, sys, C_WHITE, 31, 1);
-    }
-    char lines[3][64];
-    int nl = wrapText(1, g->title, lines, 150, 3);
-    int ty = 46;
-    for (int i = 0; i < nl; i++, ty += 21) {
-        if (st != 2) continue;
-        fbText(1, cx + 1, ty + 1, lines[i], C_BLACK, 18, 0);
-        fbText(1, cx, ty, lines[i], C_WHITE, 31, 0);
-    }
-    if (st != 3) return;
-    if (g->sub[0]) {
-        char pub[48];
-        fitText(0, pub, g->sub, 150);
-        fbText(0, cx, ty + 3, pub, RGB15(24, 25, 28), 31, 0);
-        ty += 18;
-    }
-    if (g->hasSave) {
-        fbRound(cx, ty + 7, cx + 6, ty + 13, 3, RGB15(11, 27, 13), 31);
-        fbText(0, cx + 10, ty + 2, "Kayıt var", RGB15(22, 24, 26), 31, 0);
-    }
-    // alt bant: bolum, sira, kumanda ipuclari
-    char cnt[48];
-    snprintf(cnt, sizeof(cnt), "%s  •  %d / %d", tabLong[curTab], sel[curTab] + 1, carN[curTab]);
-    fbText(0, 12, 134, cnt, RGB15(22, 23, 26), 31, 0);
-    int n = carN[curTab];
-    int dots = n > 20 ? 20 : n;
-    int sd = n > 20 ? sel[curTab] * 19 / (n - 1) : sel[curTab];
-    for (int i = 0; i < dots; i++) {
-        int x = 12 + i * 8;
-        if (i == sd) fbRound(x, 154, x + 10, 158, 2, t, 31);
-        else fbRound(x + (i > sd ? 4 : 0), 155, x + (i > sd ? 6 : 2), 157, 1, RGB15(14, 15, 18), 31);
-    }
-    // ipuclari
-    int y = 170;
-    fbRound(12, y, 25, y + 13, 6, C_WHITE, 31);
-    fbText(0, 19, y - 1, "A", C_INK, 31, 1);
-    fbText(0, 30, y - 1, "Oyna", C_TEXT, 31, 0);
-    fbRound(74, y, 103, y + 13, 6, RGB15(8, 9, 12), 31);
-    fbText(0, 89, y - 1, "L R", C_TEXT, 31, 1);
-    fbText(0, 108, y - 1, "Bölüm", RGB15(20, 21, 24), 31, 0);
-    fbRound(160, y, 202, y + 13, 6, RGB15(8, 9, 12), 31);
-    fbText(0, 181, y - 1, "START", C_TEXT, 31, 1);
-    fbText(0, 207, y - 1, "YSMenu", RGB15(20, 21, 24), 31, 0);
+    bgStep = 0;
 }
 
-static void composePage(const Game *g)
+// Ust ekrani bir kare ilerlet. Donus: 1 = bu karede agir is yapildi (karttan okuma beklesin)
+static int topStep(void)
 {
-    clipY0 = 0; clipY1 = 191;
-    for (int st = 0; st < 4; st++) composeStage(g, st);
-}
+    int y0 = SH, y1 = -1, busy = 0;
+#define ROWS(a, b) do { if ((a) < y0) y0 = (a); if ((b) > y1) y1 = (b); } while (0)
+    int minute = (int)(time(NULL) / 60);
+    if (minute != top.minute && top.state == TOP_IDLE && bgStep >= BG_STEPS && !bgHalf) { top.minute = minute; drawStatusTop(); ROWS(0, 18); }
 
-// sayfa gecisi: eski sayfadan yeniye yumusak karisim
-static int fadeStep = 8;
-#ifdef MACRO_PERF
-static u32 pcomp = 0, pcopy = 0;
-#endif
-#ifdef MACRO_PERF
-static u32 pst[6];
-u32 perfLoop;
-#endif
-static const Game *compG = NULL;
-static int compSt = -1;                                     // -1: cizim yok, 0..7: siradaki yarim asama
-static int compQuiet = 0;                                   // saat guncellemesi: gecissiz
-static void startPage(const Game *g)
-{
-    loadBg((Game *)g);
-    compG = g; compSt = 0; compQuiet = 0;
-    if (fadeStep < 8) { fadeStep = 8; subBright = 0; subBrightSet = 1; }   // yarim kalan gecis: parlakligi geri al
+    if (top.settle > 0) top.settle--;
+    if (top.state == TOP_OUT && bossKind <= 4 && bossK > 0 && (bossOut || top.settle >= 2)) return 1;      // agir sahne kapanirken ust ekran birkac kare bekler
+    if (top.state == TOP_OUT) {
+        ctA = ctA > 7 ? ctA - 7 : 0;
+        ctX -= top.dir * 3;
+        ROWS(CT_Y0, CT_Y0 + CT_H - 1);
+        if (ctA == 0 && top.stage >= PAGE_STAGES) {
+            ctShow = ctShow == &lyA ? &lyB : &lyA;
+            top.state = TOP_IN;
+            top.t = 0;
+        } else if (ctA == 0 && ++top.t > 1) { y0 = SH; y1 = -1; }     // icerik gizli, yenisi hazirlaniyor
+    } else if (top.state == TOP_IN) {
+        static const u8 X[13] = { 22, 17, 13, 10, 7, 5, 4, 3, 2, 1, 1, 0, 0 }, A[13] = { 4, 9, 14, 18, 22, 25, 27, 29, 30, 31, 32, 32, 32 };
+        ctX = top.dir * X[top.t];
+        ctA = A[top.t];
+        ROWS(CT_Y0, CT_Y0 + CT_H - 1);
+        if (++top.t >= 13) top.state = TOP_IDLE;
+    }
+    // zemin: resmi hazir oldugu anda (ya da olmadigi anlasilinca) erimeye baslar
+    if (!top.bgOk && top.settle == 0 && (!top.want || top.want->bgSt != ASSET_NONE)) {
+        top.bgOk = 1;
+        if (top.bgGame != top.want || !top.want) { bgStart(top.want); top.bgGame = top.want; }
+    }
+    if (y1 >= y0) { composite(y0, y1); busy = 1; }
+    // zemin erimesi: uc kucuk is, her biri ancak karede yer varsa (icerik kayarken bekler)
+    if ((bgStep < BG_STEPS || bgHalf) && elapsed() < (bossK > 0 ? 30 : 60)) {
+        busy = 1;
+        if (bgHalf == 0) {
+            if (++bgStep == BG_STEPS) memcpy(bgCur, bgTo, sizeof(bgCur));
+            else bgMix((u32 *)bgCur, (const u32 *)bgTo, BG_W * BG_H / 2);
+            bgEven();
+            bgHalf = 1;
+        } else if (bgHalf == 1) { bgOdd(); bgHalf = 2; }
+        else { composite(0, SH - 1); bgHalf = 0; }
+    }
+    // yeni sayfa: karede sure kaldikca asama asama
+    while (top.settle == 0 && top.stage < PAGE_STAGES && elapsed() < (bossK > 0 ? 35 : 105)) {
+        ly = ctShow == &lyA ? &lyB : &lyA;
+        composeStage(top.want, top.stage++);
+        busy = 1;
+    }
+    return busy || top.state != TOP_IDLE;
 }
-static void stepCompose(void)
-{
-    if (compSt < 0) return;
-    fb = page;
-#ifdef MACRO_PERF
-    u32 t0 = cpuGetTiming();
-#endif
-    clipY0 = (compSt & 1) ? 96 : 0; clipY1 = (compSt & 1) ? 191 : 95;
-    composeStage(compG, compSt >> 1);
-    clipY0 = 0; clipY1 = 191;
-#ifdef MACRO_PERF
-    u32 dt = cpuGetTiming() - t0; if (dt > pst[compSt >> 1]) pst[compSt >> 1] = dt;
-#endif
-    fb = fbMain;
-    if (++compSt < 8) return;
-    compSt = -1;
-    if (compQuiet) { memcpy(fbMain, page, sizeof(fbMain)); subDirty = 1; return; }
-    fadeStep = 0;
-}
-static void startPageOld(const Game *g)
-{
-#ifdef MACRO_PERF
-    u32 t0 = cpuGetTiming();
-#endif
-    memcpy(prevPage, fb, sizeof(fb));
-#ifdef MACRO_PERF
-    u32 t1 = cpuGetTiming();
-#endif
-    composePage(g);
-#ifdef MACRO_PERF
-    pcomp = cpuGetTiming() - t1; pcopy = t1 - t0;
-#endif
-    memcpy(page, fb, sizeof(fb));
-    memcpy(fb, prevPage, sizeof(fb));
-    fadeStep = 0;
-}
-static void stepPage(void)
-{
-    static const u8 lv[9] = { 0, 3, 6, 9, 11, 8, 5, 2, 0 };
-    if (fadeStep >= 8) return;
-    fadeStep++;
-    if (fadeStep == 4) { memcpy(fbMain, page, sizeof(fbMain)); subDirty = 1; }   // en koyu anda takas
-    subBright = lv[fadeStep];
-    subBrightSet = 1;
-}
+static void topHints(const char *msg) { drawHints(msg); composite(166, SH - 1); }
 
-// ================================================================== baslatma
-static char toastMsg[64] = "";
+// ================================================================== bildirim
+static char toastMsg[80] = "";
 static int toastT = 0;
 static void setToast(const char *m, int frames)
 {
-    strncpy(toastMsg, m, sizeof(toastMsg) - 1);
-    toastMsg[sizeof(toastMsg) - 1] = 0;
+    snprintf(toastMsg, sizeof(toastMsg), "%s", m);
     toastT = frames;
 }
 static void drawToast(void)
 {
     if (toastT <= 0) return;
-    float a = clampf(toastT > 150 ? 1 : toastT / 20.0f, 0, 1);
-    char l1[64], *l2;
+    float a = clampf(toastT / 20.0f, 0, 1);
+    char l1[80], *l2;
     strcpy(l1, toastMsg);
     l2 = strchr(l1, '\n');
     if (l2) *l2++ = 0;
@@ -537,92 +666,168 @@ static void drawToast(void)
     toastT--;
 }
 
-// TTMenu/YSMenu.ini: AUTO_BOOT degerini YERINDE degistir (dosya boyu degismez; FAT'a yazilmaz)
-static int setAutoBoot(const char *value)
+// ================================================================== TTMenu/YSMenu.ini
+// Degerler YERINDE degistirilir: uzunluk farki ;MACRO_PAD satirindaki bosluklardan alinir, dosya boyu
+// degismez ve FAT'a yazilmaz.
+static char *iniRead(long *n)
 {
     FILE *f = fopen(YSMENU_INI, "rb");
-    if (!f) return 0;
+    if (!f) return NULL;
     fseek(f, 0, SEEK_END);
-    long n = ftell(f);
+    *n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char *buf = malloc(n + 1), *nb = malloc(n + 1);
-    if (!buf || !nb || fread(buf, 1, n, f) != (size_t)n) { fclose(f); free(buf); free(nb); return 0; }
+    char *buf = *n > 0 && *n < 65536 ? malloc(*n + 1) : NULL;
+    if (buf && fread(buf, 1, *n, f) != (size_t)*n) { free(buf); buf = NULL; }
     fclose(f);
-    buf[n] = 0;
-    char *hit = NULL, *p = buf;
-    while ((p = strstr(p, "AUTO_BOOT=")) != NULL) {
-        if (p == buf || p[-1] == '\n') { hit = p; break; }
-        p++;
+    if (buf) buf[*n] = 0;
+    return buf;
+}
+// satir basindaki "ANAHTAR=" degerinin yeri ve uzunlugu
+static char *iniFind(char *buf, const char *key, int *len)
+{
+    int k = strlen(key);
+    for (char *p = buf; (p = strstr(p, key)) != NULL; p++)
+        if (p == buf || p[-1] == '\n') { *len = strcspn(p + k, "\r\n"); return p + k; }
+    return NULL;
+}
+// tek degeri degistir (bellekte); toplam boy ayni kalir. Yer yoksa 0
+static int iniPut(char *buf, long n, const char *key, const char *val)
+{
+    int ol, pl, vl = strlen(val);
+    char *v = iniFind(buf, key, &ol), *pad = iniFind(buf, ";MACRO_PAD", &pl);
+    if (!v || !pad || pad < v) return 0;
+    int diff = vl - ol;
+    if (pl < diff) return 0;
+    char *padEnd = pad + pl;
+    if (diff > 0) {                                         // bosluk satirindan al
+        memmove(v + vl, v + ol, padEnd - diff - (v + ol));
+    } else if (diff < 0) {                                  // artani bosluk satirina ver
+        memmove(v + vl, v + ol, padEnd - (v + ol));
+        memset(padEnd + diff, ' ', -diff);
     }
-    char *pad = strstr(buf, "\n;MACRO_PAD");
-    if (!hit || !pad || pad < hit) { free(buf); free(nb); return 0; }
-    char *hend = hit;
-    while (*hend && *hend != '\r' && *hend != '\n') hend++;
-    pad++;
-    char *pend = pad;
-    while (*pend && *pend != '\r' && *pend != '\n') pend++;
-    long fixed = (hit - buf) + 10 + (long)strlen(value) + (pad - hend) + 10 + (n - (pend - buf));
-    long spaces = n - fixed;
-    if (spaces < 0) { free(buf); free(nb); return 0; }
-    char *o = nb;
-    memcpy(o, buf, hit - buf); o += hit - buf;
-    memcpy(o, "AUTO_BOOT=", 10); o += 10;
-    memcpy(o, value, strlen(value)); o += strlen(value);
-    memcpy(o, hend, pad - hend); o += pad - hend;
-    memcpy(o, ";MACRO_PAD", 10); o += 10;
-    memset(o, ' ', spaces); o += spaces;
-    memcpy(o, pend, n - (pend - buf)); o += n - (pend - buf);
-    int ok = 0;
-    if (o - nb == n) {
-        f = fopen(YSMENU_INI, "r+b");
-        if (f) { ok = fwrite(nb, 1, n, f) == (size_t)n; fclose(f); }
-    }
-    free(buf);
-    free(nb);
+    memcpy(v, val, vl);
+    return (long)strlen(buf) == n;
+}
+static int iniSave(const char *buf, long n)
+{
+    FILE *f = fopen(YSMENU_INI, "r+b");
+    if (!f) return 0;
+    int ok = fwrite(buf, 1, n, f) == (size_t)n;
+    if (fclose(f) != 0) ok = 0;
     return ok;
 }
 
-static void restoreLast(void)
+// ================================================================== parlaklik
+// DS Lite'in 4 gercek arka isik seviyesi (1..4). Seviye guc yongasinda durur, oyun acilinca da gecerlidir;
+// YSMenu.ini'deki BRIGHT (0..3) ile sonraki acilislarda ve YSMenu'de de ayni kalir.
+static int bright = 4, brightSaved = 0, brightOk = 1;       // brightSaved 0: dosyada ayar yok
+static int panelT = 0;                                      // panel acik kalma suresi (kare)
+
+static void brightApply(void)
 {
-    FILE *f = fopen(YSMENU_INI, "rb");
-    if (!f) return;
-    char line[300];
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "AUTO_BOOT=/01 - Games/", 22)) continue;
-        line[strcspn(line, "\r\n")] = 0;
-        for (int k = 0; k < carN[TAB_NDS]; k++)
-            if (!strcmp(gameAt(TAB_NDS, k)->file, line + 22)) { sel[TAB_NDS] = k; curTab = TAB_NDS; }
-        break;
+    u32 r = systemSetBacklightLevel(bright + 1);            // libnds: DS Lite 2..5
+    brightOk = bright == 4 || r != PM_BACKLIGHT_MAX;        // ilk nesil DS'te ayar yok: hep en yuksek doner
+}
+static void brightLoad(const char *ini)                     // ini: YSMenu.ini icerigi (NULL olabilir)
+{
+    int len = 0;
+    const char *v = ini ? iniFind((char *)ini, "BRIGHT=", &len) : NULL;
+    if (v && len == 1 && v[0] >= '0' && v[0] <= '3') {
+        bright = brightSaved = v[0] - '0' + 1;
+        brightApply();
+    } else bright = PersonalData->defaultBrightness + 1;    // konsolun kendi ayari: dokunma, yalniz goster
+}
+static int brightPut(char *buf, long n)
+{
+    char v[2] = { '0' + bright - 1, 0 };
+    return iniPut(buf, n, "BRIGHT=", v);
+}
+static void brightSave(void)
+{
+    if (bright == brightSaved || !brightOk) return;
+    long n;
+    char *buf = iniRead(&n);
+    if (buf && brightPut(buf, n) && iniSave(buf, n)) brightSaved = bright;
+    else setToast("Parlaklık kaydedilemedi\nBu açılışta yine de geçerli", 180);
+    free(buf);
+}
+#define PANEL_X0 30
+#define PANEL_X1 225
+#define PANEL_Y0 66
+#define SEG_X(i) (PANEL_X0 + 44 + (i) * 36)
+static void brightPanel(void)
+{
+    static float show = 0, lev = 4;
+    show += ((panelT > 0) - show) * 0.25f;
+    lev += (bright - lev) * 0.3f;
+    if (panelT > 0) panelT--;
+    if (show < 0.03f) { show = 0; return; }
+    int A = (int)(31 * show), y = PANEL_Y0 + (int)((1 - show) * 10);
+    box(0, 0, 255, 191, C_BLACK, A / 3);
+    roundBox(PANEL_X0, y, PANEL_X1, y + 66, RGB15(4, 5, 8), A * 30 / 31);
+    char m[32];
+    snprintf(m, sizeof(m), "%d / 4", bright);
+    drawText(0, PANEL_X0 + 12, y + 5, "Parlaklık", C_WHITE, A, 0);
+    drawText(0, PANEL_X1 - 12, y + 5, m, RGB15(31, 27, 14), A, 2);
+    // gunes: seviye arttikca buyur
+    int cx = PANEL_X0 + 23, cy = y + 34, r = 9 + (int)(lev * 0.8f);
+    for (int k = 0; k < 8; k++) {
+        int an = frame * 24 + k * 4096;
+        int dx = cosLerp((s16)an) * r >> 12, dy = sinLerp((s16)an) * r >> 12;
+        box(cx + dx - 1, cy + dy - 1, cx + dx, cy + dy, RGB15(31, 27, 14), A);
     }
-    fclose(f);
+    pill(cx - 5, cy - 5, cx + 4, cy + 4, RGB15(31, 27, 14), A);
+    for (int i = 0; i < 4; i++) {
+        float on = clampf(lev - i, 0, 1);
+        pill(SEG_X(i), y + 28, SEG_X(i) + 31, y + 39, mixColor(RGB15(9, 10, 14), RGB15(31, 27, 14), on), A);
+    }
+    drawText(0, 128, y + 47, brightOk ? "Oyunlarda da geçerli" : "Bu konsolda parlaklık ayarı yok", RGB15(20, 22, 25), A, 1);
 }
 
-static void topMessage(const char *l1, const char *l2)
+// ================================================================== baslatma
+static int setAutoBoot(const char *value)                   // parlakligi da ayni yazimda saklar
 {
-    clipY0 = 0; clipY1 = 191;
-    fbBlend(0, 0, 255, 191, RGB15(0, 0, 1), 20);
-    fbRound(24, 70, 231, 124, 10, RGB15(4, 5, 8), 29);
-    fbText(1, 128, 76, l1, C_TEXT, 31, 1);
-    if (l2) {
-        char s[80];
-        fitText(0, s, l2, 196);
-        fbText(0, 128, 102, s, C_MUTED, 31, 1);
-    }
-    subDirty = 1;
+    long n;
+    char *buf = iniRead(&n);
+    int ok = buf && iniPut(buf, n, "AUTO_BOOT=", value);
+    if (ok && brightSaved != bright && brightOk && toastT == 0 && brightPut(buf, n)) brightSaved = bright;
+    ok = ok && iniSave(buf, n);
+    free(buf);
+    return ok;
 }
 
-// kartus one alinir, sonra yuvaya takilir; ekran kararir
+static void bootSettings(void)                              // son oyun + parlaklik (dosya bir kez okunur)
+{
+    long n;
+    int len;
+    char *buf = iniRead(&n);
+    brightLoad(buf);
+    char *v = buf ? iniFind(buf, "AUTO_BOOT=", &len) : NULL;
+    const char *dir = NDS_DIR + 4;                          // "fat:" siz
+    int dl = strlen(dir);
+    if (v && len > dl + 1 && !strncmp(v, dir, dl) && v[dl] == '/')
+        for (int k = 0; k < carN[TAB_NDS]; k++) {
+            const char *f = gameAt(TAB_NDS, k)->file;
+            if ((int)strlen(f) == len - dl - 1 && !strncmp(f, v + dl + 1, len - dl - 1)) { sel[TAB_NDS] = k; curTab = TAB_NDS; }
+        }
+    free(buf);
+}
+
+static void fadeTop(int v) { if (v != subFade) { subFade = v; subFadeSet = 1; } }
+
+// kartus one alinir, sonra yuvaya takilir; iki ekran birlikte kararir
 static void launchAnim(const Game *g, float pos)
 {
     u16 t = vivid(tintCur, 0.85f);
-    topMessage("Başlatılıyor", g->title);
+    topHints("Başlatılıyor...");
     for (int f = 0; f <= 50; f++) {
         float tt = f / 60.0f;
         float k1 = easeInOut(span(tt, 0.0f, 0.30f));
         float k2 = easeIn(span(tt, 0.26f, 0.58f));
         float ex = easeOut(span(tt, 0.0f, 0.35f));
-        float black = span(tt, 0.66f, 0.83f);
+        float black = span(tt, 0.62f, 0.83f);
         Pose p = slotPose(0);
+        p.x -= BOSS_SHIFT * bossE * (1 - k1);
         p.z += 0.55f * k1;
         p.y += 0.18f * k1 - 2.9f * k2;
         p.rx = -12 * k1 - 55 * k2;
@@ -630,102 +835,119 @@ static void launchAnim(const Game *g, float pos)
         project(p.x, p.y, p.z, &gx, &gy);
         beginBack();
         backdrop(1, 1 - k2, gx, gy);
+        bossStep(bossT > 0 && f < 26 ? bossKind : 0);       // golgesine doner / ucup gider
+        bossBack();
         end2D();
         begin3D();
+        bossDraw();
         flow(pos, 999, ex, 1, 0);
-        cart3D(g, p, C_WHITE, 31, -1, (int)(9 * (1 - k1)));
+        cart3D(g, p, C_WHITE, 31, (int)(9 * (1 - k1)));
         beginFront();
+        bossFront();
         float burst = span(tt, 0.52f, 0.60f) * (1 - span(tt, 0.60f, 0.83f));
         if (burst > 0) {
-            sprite(dotImg, 128, 191, 14, 0.9f, t, (int)(24 * burst));
-            sprite(dotImg, 128, 191, 9, 0.25f, C_WHITE, (int)(30 * burst));
+            spr(glowImg, 128, 191, FX(3.5f), FX(0.45f), t, (int)(28 * burst));
+            spr(glowImg, 128, 191, FX(2.2f), FX(0.12f), C_WHITE, (int)(31 * burst));
         }
         if (black > 0) box(0, 0, 255, 191, C_BLACK, (int)(31 * black));
         end2D();
+        fadeTop((int)(16 * black));
         endFrame2();
     }
+}
+
+// yukleyiciye gec; donerse hata olmustur
+static void runFile(const char *file, int argc, const char **argv, const char *errFmt)
+{
+    REG_MASTER_BRIGHT = 0; REG_MASTER_BRIGHT_SUB = 0;
+    int err = runNdsFile(file, argc, argv, 0);
+    char msg[64];
+    snprintf(msg, sizeof(msg), errFmt, err);
+    setToast(msg, 240);
+    fadeTop(0);
+    subFadeSet = 1;
 }
 
 static void launchGame(Game *g, float pos)
 {
     char rom[256];
     gamePath(g, rom, sizeof(rom));
+    assetAbort();                                           // acik dosya kalmasin
     if (g->type == T_NDS) {
         if (access(YSMENU_KERNEL, F_OK) != 0) { setToast("YSMenu çekirdeği bulunamadı\n_macro/ysmenu.dat", 220); return; }
         if (!setAutoBoot(rom + 4)) { setToast("YSMenu.ini güncellenemedi", 200); return; }
         launchAnim(g, pos);
         const char *argv[1] = { YSMENU_KERNEL };
-        REG_MASTER_BRIGHT = 0; REG_MASTER_BRIGHT_SUB = 0;   // ekstra parlaklik oyuna tasinmasin
-        int err = runNdsFile(YSMENU_KERNEL, 1, argv, 0);
-        char msg[64];
-        snprintf(msg, sizeof(msg), "YSMenu açılamadı (hata %d)", err);
-        setToast(msg, 240);
+        runFile(YSMENU_KERNEL, 1, argv, "YSMenu açılamadı (hata %d)");
         return;
     }
     const char *emu = g->type == T_GBA ? GBAR2_A7 : GAMEYOB;
     if (access(emu, F_OK) != 0) { setToast("Emülatör bulunamadı", 180); return; }
     launchAnim(g, pos);
     const char *argv[2] = { emu, rom };
-    REG_MASTER_BRIGHT = 0; REG_MASTER_BRIGHT_SUB = 0;   // ekstra parlaklik oyuna tasinmasin
-    int err = runNdsFile(emu, 2, argv, 0);
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Açılamadı (hata %d)", err);
-    setToast(msg, 240);
+    runFile(emu, 2, argv, "Açılamadı (hata %d)");
 }
 
 static void launchYSMenu(void)
 {
+    assetAbort();
     if (access(YSMENU_KERNEL, F_OK) != 0) { setToast("YSMenu çekirdeği bulunamadı", 200); return; }
     if (!setAutoBoot("/01 - Games/")) { setToast("YSMenu.ini güncellenemedi", 200); return; }
-    topMessage("YSMenu açılıyor", NULL);
+    topHints("YSMenu açılıyor...");
     for (int f = 0; f <= 16; f++) {
         beginFront();
         box(0, 0, 255, 191, C_BLACK, f * 2);
         end2D();
+        fadeTop(f);
         endFrame2();
     }
     const char *argv[1] = { YSMENU_KERNEL };
-    REG_MASTER_BRIGHT = 0; REG_MASTER_BRIGHT_SUB = 0;   // ekstra parlaklik oyuna tasinmasin
-    int err = runNdsFile(YSMENU_KERNEL, 1, argv, 0);
-    char msg[48];
-    snprintf(msg, sizeof(msg), "YSMenu açılamadı (hata %d)", err);
-    setToast(msg, 220);
+    runFile(YSMENU_KERNEL, 1, argv, "YSMenu açılamadı (hata %d)");
 }
 
 // ================================================================== ana menu
 static void menu(void)
 {
     float pos = sel[curTab];
-    int intro = 0, bump = 0, bright = 4;
-    int dragging = 0, tx0 = 0, moved = 0;
+    int intro = 0, bump = 0;
+    int dragging = 0, tx0 = 0, moved = 0, segDrag = 0;
     float pos0 = 0;
-    int lastSel = -2, lastTab = -1, lastMin = -1;
+    int lastSel = -2, lastTab = -1;
+    touchPosition tp = { 0 };
     keysSetRepeat(18, 6);
-#ifdef MACRO_AUTOTEST
-    int autoWait = 220;
-#endif
+    topHints(NULL);
     while (1) {
-#ifdef MACRO_PERF
-        { extern u32 perfLoop; perfLoop = cpuGetTiming(); }
-#endif
         scanKeys();
         int down = keysDown(), held = keysHeld(), up = keysUp();
         int rep = keysDownRepeat();
-#ifdef MACRO_AUTOTEST
-        if (autoWait > 0 && --autoWait == 150) rep |= KEY_RIGHT;
-        if (autoWait == 60) down |= KEY_R;
-#endif
         int n = carN[curTab];
         if (intro > 20) {
+            if (held & KEY_TOUCH) touchRead(&tp);
+            if (panelT > 0) {                              // parlaklik paneli acik: tuslar ona gider
+                int b = bright;
+                if (rep & (KEY_RIGHT | KEY_UP | KEY_R)) b++;
+                if (rep & (KEY_LEFT | KEY_DOWN | KEY_L)) b--;
+                int inside = tp.py >= PANEL_Y0 && tp.py <= PANEL_Y0 + 66 && tp.px >= PANEL_X0 && tp.px <= PANEL_X1;
+                if (down & KEY_TOUCH) segDrag = inside;
+                if ((held & KEY_TOUCH) && segDrag && tp.px >= SEG_X(0) - 6) b = (tp.px - SEG_X(0) + 40) / 36;
+                b = b < 1 ? 1 : (b > 4 ? 4 : b);
+                if (b != bright) { bright = b; brightApply(); }
+                if (rep || (held & KEY_TOUCH)) panelT = 180;
+                if ((down & (KEY_A | KEY_B | KEY_SELECT | KEY_START)) || ((down & KEY_TOUCH) && !inside)) panelT = 0;
+                if (panelT <= 1) { panelT = 0; assetAbort(); brightSave(); }
+                down = held = up = rep = 0;
+            }
             if (n) {
-                if ((rep & (KEY_RIGHT | KEY_DOWN)) && sel[curTab] < n - 1) { sel[curTab]++; bump = 12; }
-                if ((rep & (KEY_LEFT | KEY_UP)) && sel[curTab] > 0) { sel[curTab]--; bump = 12; }
+                if (rep & (KEY_RIGHT | KEY_DOWN)) {
+                    if (sel[curTab] < n - 1) { sel[curTab]++; bump = 12; } else if (down) flowVel += 0.07f;   // sonda yaylan
+                }
+                if (rep & (KEY_LEFT | KEY_UP)) {
+                    if (sel[curTab] > 0) { sel[curTab]--; bump = 12; } else if (down) flowVel -= 0.07f;
+                }
             }
             if (down & KEY_R) curTab = (curTab + 1) % TAB_N;
             if (down & KEY_L) curTab = (curTab + TAB_N - 1) % TAB_N;
-            touchPosition tp;
             if (down & KEY_TOUCH) {
-                touchRead(&tp);
                 if (tp.py < 24) {                          // bolum dugmeleri
                     for (int k = 0; k < TAB_N; k++) {
                         int x0, x1;
@@ -734,125 +956,94 @@ static void menu(void)
                     }
                 } else if (n) { dragging = 1; tx0 = tp.px; pos0 = pos; moved = 0; }
             }
+            if (curTab != lastTab) dragging = 0;
             if (dragging && (held & KEY_TOUCH)) {          // parmakla kaydirma
-                touchRead(&tp);
                 int dx = tp.px - tx0;
                 if (abs(dx) > 5) moved = 1;
-                if (moved) pos = clampf(pos0 - dx / 72.0f, -0.4f, n - 0.6f);
-            }
-            if (dragging && (up & KEY_TOUCH)) {
-                dragging = 0;
                 if (moved) {
-                    int k = (int)(pos + 0.5f);
+                    float np = clampf(pos0 - dx / 72.0f, -0.4f, n - 0.6f);
+                    flowVel = flowVel * 0.5f + (np - pos) * 0.5f;
+                    pos = np;
+                }
+            }
+            if (dragging && !(held & KEY_TOUCH)) {
+                dragging = 0;
+                if (moved) {                               // birakinca hizla orantili savrulur
+                    int k = (int)floorf(pos + clampf(flowVel * 9, -3, 3) + 0.5f);
                     sel[curTab] = k < 0 ? 0 : (k >= n ? n - 1 : k);
                 } else {                                    // dokunma: ortadaki -> oyna, yandaki -> sec
-                    if (tx0 > 82 && tx0 < 174) down |= KEY_A;
+                    int sh = (int)(66 * bossE);             // ozel sahnede kartus solda
+                    if (tx0 > 82 - sh && tx0 < 174 - sh) down |= KEY_A;
+                    else if (sh > 40 && tx0 >= 174 - sh) { if (!bossRoar && bossT > BOSS_WAIT + BOSS_FULL) bossRoar = ROAR_LEN; }   // Giratina'ya / Ho-Oh'a dokun: kukrer, oter
                     else if (tx0 <= 82 && sel[curTab] > 0) { sel[curTab]--; bump = 12; }
                     else if (tx0 >= 174 && sel[curTab] < n - 1) { sel[curTab]++; bump = 12; }
                 }
             }
             if ((down & KEY_A) && curGame()) {
-                launchGame(curGame(), pos);
+                launchGame(curGame(), pos);                 // donerse baslatma basarisiz olmustur
+                topHints(NULL);
                 intro = 0;
-                lastSel = -2;
             }
-            if (down & KEY_START) { launchYSMenu(); lastSel = -2; }
-            if (down & KEY_SELECT) {
-                bright = bright % 7 + 1;                    // 1-5 arka isik, 6-7: tam isik + goruntu acma
-                systemSetBacklightLevel(bright > 5 ? 5 : bright);
-                liftLv = bright == 6 ? 3 : (bright == 7 ? 6 : 0);
-                subBrightSet = 1;
-                char m[40];
-                if (bright > 5) snprintf(m, sizeof(m), "Parlaklık %d / 7  (ekstra)", bright);
-                else snprintf(m, sizeof(m), "Parlaklık %d / 7", bright);
-                setToast(m, 90);
-            }
+            if (down & KEY_START) { launchYSMenu(); topHints(NULL); }
+            if (down & KEY_SELECT) panelT = 180;
         }
-        if (curTab != lastTab && lastTab >= 0) { pos = sel[curTab]; intro = 0; }
+        if (curTab != lastTab && lastTab >= 0) {
+            introDir = curTab == (lastTab + 1) % TAB_N ? 1 : -1;
+            pos = sel[curTab];
+            flowVel = 0;
+            intro = 0;
+        }
 
         Game *g = curGame();
         n = carN[curTab];
-        if (g) tintCur = mixColor(tintCur, g->tint, 0.10f);
-        if (!dragging) {
-            pos += (sel[curTab] - pos) * 0.20f;
-            if (fabsf(sel[curTab] - pos) < 0.002f) pos = sel[curTab];
+        if (g) tintCur = mixI(tintCur, g->tint, 4);
+        if (g && ((tintCur ^ g->tint) & 0x7FFF) && (frame & 1)) {   // tam sayi yuvarlamasi son adimda takilmasin
+            int r = tintCur & 31, gg = (tintCur >> 5) & 31, b = (tintCur >> 10) & 31;
+            int R = g->tint & 31, G = (g->tint >> 5) & 31, B = (g->tint >> 10) & 31;
+            tintCur = RGB15(r + (R > r) - (R < r), gg + (G > gg) - (G < gg), b + (B > b) - (B < b));
+        }
+        if (!dragging) {                                   // yay: hizlanip yumusakca oturur
+            flowVel += (sel[curTab] - pos) * 0.060f - flowVel * 0.42f;
+            pos += flowVel;
+            if (fabsf(sel[curTab] - pos) < 0.002f && fabsf(flowVel) < 0.002f) { pos = sel[curTab]; flowVel = 0; }
         } else if (n) {                                    // surukleme sirasinda vitrin de en yakin oyunu gostersin
             int k = (int)(pos + 0.5f);
-            k = k < 0 ? 0 : (k >= n ? n - 1 : k);
-            if (k != sel[curTab]) sel[curTab] = k;
+            sel[curTab] = k < 0 ? 0 : (k >= n ? n - 1 : k);
         }
         if (bump > 0) bump--;
         if (intro < 90) intro++;
         if (g) floorSy += (floorFor(g) - floorSy) * 0.15f;
 
-        // ust ekran: secim degisince yumusak gecisle yeni sayfa; dakikada bir saat
-        time_t now = time(NULL);
-        int minute = (int)(now / 60);
-        static int settle = 0, seenSel = -3;
-        if (sel[curTab] != seenSel) { seenSel = sel[curTab]; settle = dragging ? 6 : 2; }
-        if (settle > 0) settle--;
-        if ((sel[curTab] != lastSel || curTab != lastTab) && (settle == 0 || curTab != lastTab)) {
-            startPage(g);
-            lastSel = sel[curTab];
-            lastTab = curTab;
-            lastMin = minute;
-        } else if (minute != lastMin && fadeStep >= 8 && compSt < 0) {
-            startPage(g);
-            compQuiet = 1;
-            lastMin = minute;
-        }
-#ifdef MACRO_PERF
-        u32 tc0 = cpuGetTiming();
-#endif
-        if (compSt >= 0) stepCompose(); else stepPage();
-        // bosta: siradaki arka plani yukle (secilene en yakin once; kaydirma/gecis sirasinda yapilmaz)
-        if (compSt < 0 && fadeStep >= 8 && !dragging && fabsf(sel[curTab] - pos) < 0.01f) {
-            static int bgDone = 0;
-            if (!bgDone) {
-                Game *nx = NULL;
-                int nn = carN[curTab];
-                for (int dd = 1; dd < nn && !nx; dd++)
-                    for (int sg = -1; sg <= 1 && !nx; sg += 2) {
-                        int k = sel[curTab] + dd * sg;
-                        if (k >= 0 && k < nn && !gameAt(curTab, k)->bgTried) nx = gameAt(curTab, k);
-                    }
-                for (int t2 = 0; t2 < TAB_N && !nx; t2++)
-                    for (int k = 0; k < carN[t2] && !nx; k++)
-                        if (!gameAt(t2, k)->bgTried) nx = gameAt(t2, k);
-                if (nx) loadBg(nx); else bgDone = 1;
-            }
-        }
-#ifdef MACRO_PERF
-        u32 tc1 = cpuGetTiming();
-#endif
+        if (curTab != lastTab) topSelect(g, lastTab < 0 ? 1 : introDir, 0);
+        else if (sel[curTab] != lastSel) topSelect(g, sel[curTab] > lastSel ? 1 : -1, dragging ? 6 : 3);
+        lastSel = sel[curTab];
+        lastTab = curTab;
+        // ozel sahne agirdir: o sirada arka plan islerine daha az sure kalir
+        // karede sure kaldiysa karttan bir parca oku (secili oyunun zemini beklenmez: hazir olunca erir)
+        int topBusy = topStep();
+        topWork = top.state != TOP_IDLE || bgStep < BG_STEPS || bgHalf;
+        if (!dragging && intro > 40 && elapsed() < (bossK > 0 ? (topBusy ? 0 : 35) : topBusy ? 80 : 110)) { int k_ = 0; while (elapsed() < 75 && sceneStep()) k_ = 1; if (!k_) assetStep(curTab, orderOf, sel); }      // sahne once: karede sure oldukca okur
 
+        bossStep(g && !dragging && intro > 50 && fabsf(sel[curTab] - pos) < 0.02f ? g->boss : 0);
         Pose cp = slotPose(0);
+        cp.x -= BOSS_SHIFT * bossE;
         float gx, gy;
         project(cp.x, cp.y, cp.z, &gx, &gy);
         float ui = easeOut(span(intro, 10, 40));
-#ifdef MACRO_PERF
-        static u32 pmax = 0, pshow = 0, tPrev = 0;
-        u32 tNow = cpuGetTiming();
-        if (tPrev && tNow - tPrev > pmax) pmax = tNow - tPrev;
-        tPrev = tNow;
-        if ((frame % 30) == 0) { pshow = pmax; pmax = 0; }
-#endif
+        static float uiShow = 0;                           // cubuk yalniz ilk acilista belirir, bolum degisince kaybolmaz
+        if (ui > uiShow) uiShow = ui;
         beginBack();
         backdrop(1, g ? 1 : 0, gx, gy);
+        bossBack();
         end2D();
         begin3D();
+        bossDraw();
         flow(pos, intro, 0, 0, bump);
         beginFront();
-        bottomOverlay(ui);
+        bossFront();
+        bottomOverlay(uiShow);
         drawToast();
-#ifdef MACRO_PERF
-        { static u32 bmax = 0, bshow = 0, tLoop = 0; u32 te = cpuGetTiming();
-          extern u32 perfLoop; tLoop = perfLoop; u32 busy = (te - tLoop) - (tc1 - tc0); if (tLoop && busy > bmax) bmax = busy;
-          if ((frame % 30) == 0) { bshow = bmax; bmax = 0; }
-          pst[5] = bshow; }
-        { char pm[40]; snprintf(pm, sizeof(pm), "m%d %d %d %d %d f%d", (int)(pshow / 33514), (int)(pst[0] / 33514), (int)(pst[1] / 33514), (int)(pst[2] / 33514), (int)(pst[3] / 33514), (int)(pst[4] / 33514)); snprintf(pm + strlen(pm), 8, " b%d", (int)(pst[5] / 33514));
-          drawText(0, 128, 30, pm, C_WHITE, 31, 1); }
-#endif
+        brightPanel();
         end2D();
         endFrame2();
     }
@@ -861,6 +1052,7 @@ static void menu(void)
 // ================================================================== giris
 // acilis yukleme adimlari: her cagri bir kucuk is (animasyon karesi basina)
 static bool fatOk = false;
+static void bootPreload(void) { assetStep(curTab, orderOf, sel); }
 static void bootWork(void)
 {
     static int step = 0, pi = 0;
@@ -878,16 +1070,22 @@ static void bootWork(void)
     case 2:                                     // karede 2 etiket
         if (loadLabels(2)) step = 3;
         break;
-    default: {
+    case 3: {
         makeNdsLabels();
+        initSlots();                            // kalan VRAM: net kartus yuzleri
         buildLists();
-        restoreLast();
+        bootSettings();
         if (!carN[curTab])
             for (int k = 0; k < TAB_N; k++) if (carN[k]) { curTab = k; break; }
         Game *g = curGame();
         if (g) { bootDoneTint = g->tint; floorSy = floorFor(g); }
-        loadBg(g);                              // yalniz ilk gorunen oyunun arka plani; digerleri menu bosken
-        bootTick = NULL;
+        bootIdle = bootPreload;
+        step = 4;
+        break;
+    }
+    default: {                                  // ilk gorunen oyunun zemini ve yuzu animasyon surerken okunur
+        Game *g = curGame();
+        if (!g || (g->bgSt && g->faceSt) || !assetStep(curTab, orderOf, sel)) bootTick = NULL;
     }
     }
 }
@@ -906,14 +1104,12 @@ int main(int argc, char **argv)
     vramSetBankD(VRAM_D_TEXTURE);
     vramSetBankE(VRAM_E_TEX_PALETTE);
     initInsetTab();
-#ifdef MACRO_PERF
-    cpuStartTiming(0);
-#endif
     int bg = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
     subVram = bgGetGfxPtr(bg);
-    clipY0 = 0; clipY1 = 191;
-    fbFill(0, 0, 255, 191, RGB15(0, 0, 1));
-    subPresent();
+    for (int i = 0; i < SW * SH; i++) fbMain[i] = RGB15(0, 0, 1) | BIT(15);
+    for (int i = 0; i < SW * SH; i++) bgFull[i] = fbMain[i];
+    for (int i = 0; i < BG_W * BG_H; i++) bgCur[i] = fbMain[i];
+    lyClear(&lyA); lyClear(&lyB); lyClear(&lyTop); lyClear(&lyBot);
 
     glScreen2D();
     glClearColor(0, 0, 1, 31);
@@ -921,18 +1117,24 @@ int main(int argc, char **argv)
     glClearDepth(GL_MAX_DEPTH);
     glEnable(GL_BLEND);
     glEnable(GL_TEXTURE_2D);
+    glEnable(GL_ANTIALIAS);                 // kenar yumusatma (donanim)
+    glEnable(GL_OUTLINE);                   // karakterlerin ince dis cizgisi (donanim): renk, cokgen kimligi / 8
+    for (int i = 0; i < 8; i++) glSetOutlineColor(i, RGB15(3, 2, 4));
     loadTextures();
+    initGeo();
 
     bootTick = bootWork;                    // kart okuma animasyon karelerine dagitilir (beyaz bekleme yok)
+    endFrame2();                            // ust ekran siyah
     bootAnimation();
     if (!fatOk) {
+        ly = &lyA;
+        lyTextS(FL, 128, 76, "Kart okunamadı", C_TEXT, 1);
+        lyTextS(FS, 128, 102, "microSD kartı kontrol et", C_MUTED, 1);
+        ctA = 32;
+        composite(0, SH - 1);
         while (1) {
             beginBack();
             backdrop(1, 0, 128, 80);
-            end2D();
-            beginFront();
-            drawTextShadow(1, 128, 76, "Kart okunamadı", C_TEXT, 31, 1);
-            drawText(0, 128, 102, "microSD kartı kontrol et", C_MUTED, 31, 1);
             end2D();
             endFrame2();
         }

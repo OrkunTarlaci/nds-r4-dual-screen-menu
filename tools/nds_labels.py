@@ -3,6 +3,7 @@ Kullanim: python nds_labels.py <proje> <NDS oyun klasoru>
 Cikti: sdroot/_macro/labels/<oyun dosyasinin adi (uzantisiz)>.lbl  (128x64, 256 renk)"""
 import pathlib
 import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from PIL import Image, ImageEnhance, ImageFilter
 
 ROOT = pathlib.Path(sys.argv[1]).resolve()
@@ -172,28 +173,53 @@ BOTTOM = {"IPKE", "IREO", "YKWE"}                              # logosu kapagin 
 FIT = {"IPKE", "IREO", "BWBE", "YKWE"}                         # logo ESRB/muhur sirasina denk gelir: resim kucultulup sigdirilir
 
 
-out = ROOT / "sdroot" / "_macro" / "labels"
-out.mkdir(parents=True, exist_ok=True)
-prev = []
-import json
-CODES = json.load(open(ROOT / "tools" / "nds_codes.json", encoding="utf-8"))   # oyun kodlari (bir kez okundu)
-ref = real_part("CPUE").size
-for name, code in sorted(CODES.items()):
-    rom = GAMES / name
+def full_card(code):
+    """oyunun karti, tam cozunurluk: ortak govde + ortak beyaz bant + oyunun kendi resmi. Resim yoksa None"""
+    import make_assets as ma
+    tpl, card, lab, cut, band = ma.ds_template()
     if (ROOT / "tools" / "carts" / f"{code}.png").exists():
-        part, kind = real_part(code), "foto"
+        part = real_part(code)
+        part = part.crop((0, int(part.height * 0.055), part.width, part.height))    # kendi bandinin kivrimi disarida
     elif (ROOT / "tools" / "covers" / f"{code}.jpg").exists():
-        part, kind = synth_part(code, ref), "sentetik"
+        part = synth_part(code, real_part("CPUE").size)
+        part = part.crop((0, int(part.height * 0.066), part.width, part.height))    # sablonun bant kalintisi disarida
     else:
-        print("resim yok:", code, rom.name)
-        continue
-    small = part.resize((64 * 4, LH * 4), Image.LANCZOS).resize((64, LH), Image.LANCZOS)   # 64x64 doku, pencereye gerilir
-    small = small.filter(ImageFilter.UnsharpMask(radius=1, percent=60, threshold=2))
-    (out / (rom.stem + ".lbl")).write_bytes(label_to_lbl(small))
-    prev.append(small)
-    print("etiket:", code, kind, rom.stem)
+        return None
+    top = ma.DS_ART_TOP
+    im = tpl.copy()
+    im.paste(part.resize((lab[2] - lab[0], lab[3] - top), Image.LANCZOS), (lab[0], top))
+    im.paste(tpl, (0, 0), band)                        # bant en ustte
+    im.putalpha(tpl.getchannel("A"))
+    return im
 
-sheet = Image.new("RGB", ((LW + 6) * 6, (LH + 2) * ((len(prev) + 5) // 6)), (40, 40, 40))
-for i, p in enumerate(prev):
-    sheet.paste(p, ((i % 6) * (LW + 6), (i // 6) * (LH + 2)))
-sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST).save(ROOT / "tools" / "_nds_labels.png")
+
+def main():
+    import make_assets as ma
+    _, _, lab, cut, _ = ma.ds_template()
+    out = ROOT / "sdroot" / "_macro" / "labels"
+    out.mkdir(parents=True, exist_ok=True)
+    prev = []
+    import json
+    CODES = json.load(open(ROOT / "tools" / "nds_codes.json", encoding="utf-8"))   # oyun kodlari (bir kez okundu)
+    for name, code in sorted(CODES.items()):
+        rom = GAMES / name
+        full = full_card(code)
+        if full is None:
+            print("resim yok:", code, rom.name)
+            continue
+        kind = "foto" if (ROOT / "tools" / "carts" / f"{code}.png").exists() else "sentetik"
+        part = full.convert("RGB").crop((lab[0], cut, lab[2], lab[3]))
+        small = part.resize((64 * 4, LH * 4), Image.LANCZOS).resize((64, LH), Image.LANCZOS)   # 64x64 doku, pencereye gerilir
+        small = small.filter(ImageFilter.UnsharpMask(radius=1, percent=60, threshold=2))
+        (out / (rom.stem + ".lbl")).write_bytes(label_to_lbl(small))
+        prev.append(small)
+        print("etiket:", code, kind, rom.stem)
+
+    sheet = Image.new("RGB", ((LW + 6) * 6, (LH + 2) * ((len(prev) + 5) // 6)), (40, 40, 40))
+    for i, p in enumerate(prev):
+        sheet.paste(p, ((i % 6) * (LW + 6), (i // 6) * (LH + 2)))
+    sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST).save(ROOT / "tools" / "_nds_labels.png")
+
+
+if __name__ == "__main__":
+    main()

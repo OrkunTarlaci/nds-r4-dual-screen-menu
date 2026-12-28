@@ -3,3 +3,8 @@
 *.png binary
 *.jpg binary
 *.nds binary
+*.glb binary
+*.gltf text eol=lf
+*.scn binary
+*.npz binary
+*.gif binary

@@ -136,6 +136,18 @@ def soft_dot(cw):
             r = math.hypot(x - 15.5, y - 15.5) / 15.5
             px[x, y] = int(255 * max(0.0, 1 - r) ** 1.6)
     cw.arr("dot_tex", "u8", a5i3(im))
+    # buyuk isik: 5 bit alfada halkalanmasin diye noktalanmis
+    import random
+    rnd = random.Random(5)
+    G = 128
+    glow = Image.new("L", (G, G), 0)
+    gp = glow.load()
+    for y in range(G):
+        for x in range(G):
+            r = math.hypot(x - 63.5, y - 63.5) / 63.5
+            v = 31 * max(0.0, 1 - r) ** 1.6
+            gp[x, y] = min(31, int(v + rnd.random())) << 3 if v > 0 else 0
+    cw.arr("glow_tex", "u8", a5i3(glow))
     ring = Image.new("L", (W, W), 0)
     ImageDraw.Draw(ring).ellipse((1, 1, W - 2, W - 2), outline=255, width=2)
     cw.arr("ring_tex", "u8", a5i3(ring.filter(ImageFilter.GaussianBlur(0.6))))
@@ -208,6 +220,7 @@ def cartridge(cw):
     recess = tuple(int(v) for v in ImageStat.Stat(shell, ring).mean)
     ImageDraw.Draw(shell).rectangle(L, fill=recess)
     sh, mk = shell.crop(bx), mask.crop(bx)
+    GBA['hi'] = (sh, mk, (L[0] - bx[0], L[1] - bx[1], L[2] - bx[0], L[3] - bx[1]))   # card_faces.py icin tam cozunurluk
     CW = 128                                    # kabuk genisligi (doku 256x128)
     sc = CW / sh.width
     nw, nh = CW, round(sh.height * sc)
@@ -246,7 +259,7 @@ GBL = (round(_t(34)), round(_t(44)), round(_t(94)) - round(_t(34)), round(_t(100
 
 def gb_shell(color_only=False):
     """Game Boy kartusu, acik renkli (oyunda renklendirilir: gri, sari, siyah, seffaf...).
-    color_only: sadece Game Boy Color'da calisan kartus (sag ustte basamak yerine cikinti, GAME BOY COLOR yazisi)."""
+    color_only: sadece Game Boy Color'da calisan kartus (GAME BOY COLOR yazisi)."""
     S = 4
     K = GB_K
     im = Image.new("RGBA", (128 * S, 128 * S), (0, 0, 0, 0))
@@ -258,15 +271,9 @@ def gb_shell(color_only=False):
     RECESS = (214, 214, 220, 255)
     TXT_D, TXT_L = (168, 168, 174), (255, 255, 255)
     d.rounded_rectangle(s(23, 16, 105, 112), radius=3 * S, fill=BODY)
-    if color_only:
-        # kilit cikintisi: sag ustte govdenin ustune tasar
-        d.rounded_rectangle(s(95, 12.5, 105, 18), radius=1 * S, fill=BODY)
-        d.line(s(96, 13, 104, 13), fill=HI, width=S)
-        d.line(s(95.5, 13.5, 95.5, 17), fill=LO, width=S)
-    else:
-        # sag ust kose: kucuk basamak (klasik kartus)
-        d.rectangle(s(101, 16, 105, 19), fill=(0, 0, 0, 0))
-        d.line(s(101, 19.5, 105, 19.5), fill=LO, width=S)
+    # sag ust kose: kucuk basamak (klasik kartus; Color kartuslarinda da ayni govde)
+    d.rectangle(s(101, 16, 105, 19), fill=(0, 0, 0, 0))
+    d.line(s(101, 19.5, 105, 19.5), fill=LO, width=S)
     d.rounded_rectangle(s(31, 20, 97, 37), radius=8 * S, fill=RECESS)
     d.arc(s(31, 20, 97, 37), 0, 180, fill=HI, width=S)
     if color_only:
@@ -318,11 +325,54 @@ def cart_geom(img):
     return card, lab, cut
 
 
-def ds_cartridge(cw):
-    """Nintendo DS karti, gercek kart fotografindan (GameTDB, tools/carts/CPUE.png): gri govde + beyaz etiketin
-    NINTENDO DS bandi kabukta; bandin altindaki oyuna ozel kisim etiket dokusu olarak ustune cizilir."""
-    src = Image.open(ROOT / "tools" / "carts" / "CPUE.png").convert("RGBA")
+DS_TEMPLATE = "AD3P"       # govde + beyaz bant bu karttan (Nintendogs); butun DS kartlari ayni gorunur
+_tpl = None
+DS_ART_TOP = 0             # oyunun resminin basladigi satir (bandin en dar yeri)
+
+
+def ds_template():
+    """-> (kart RGBA, kart kutusu, etiket kutusu, resmin baslangici y, bant maskesi)
+    Bant: etiketin ustundeki beyaz kisim, alt kenarindaki kivrimla birlikte. NINTENDO DS logosu
+    gercek karttaki yerinde ve boyutundadir."""
+    global _tpl, DS_ART_TOP
+    if _tpl:
+        return _tpl
+    src = Image.open(ROOT / "tools" / "carts" / f"{DS_TEMPLATE}.png").convert("RGBA")
     card, lab, cut = cart_geom(src)
+    px = src.convert("RGB").load()
+    lx0, ly0, lx1, ly1 = lab
+    W, H = src.size
+    edge = {}
+    for x in range(lx0, lx1):                       # her sutunda beyazin bittigi satir (alttan yukari ilk beyaz)
+        y = ly0 + int((ly1 - ly0) * 0.205)        # daha asagisi oyunun resmi
+        while y > ly0 and min(px[x, y]) < 170:
+            y -= 1
+        edge[x] = y
+    S = 4
+    mask = Image.new("L", (W * S, H * S), 0)
+    pts = [(lx0 * S, ly0 * S)] + [((x + 0.5) * S, (edge[x] + 1) * S) for x in range(lx0 + 5, lx1 - 5)] + [(lx1 * S, ly0 * S)]
+    pts.insert(1, (lx0 * S, (edge[lx0 + 5] + 1) * S))
+    pts.insert(-1, (lx1 * S, (edge[lx1 - 6] + 1) * S))
+    ImageDraw.Draw(mask).polygon(pts, fill=255)
+    mask = mask.resize((W, H), Image.LANCZOS)
+    low = min(edge[x] for x in range(lx0 + 5, lx1 - 5))      # bandin en dar yeri
+    DS_ART_TOP = low
+    # logo gercek yerinde ve boyutunda; yalniz ince cizgileri kucultunce silinmesin diye koyulastirilir
+    bx = (lx0 + 12, ly0 + 3, lx1 - 12, low - 1)
+    fine = src.convert("L").crop(bx).resize(((bx[2] - bx[0]) * 3, (bx[3] - bx[1]) * 3), Image.LANCZOS)
+    fine = fine.filter(ImageFilter.MinFilter(3)).resize((bx[2] - bx[0], bx[3] - bx[1]), Image.LANCZOS)
+    fine = fine.point(lambda v: 250 if v > 215 else max(0, int((v - 70) * 250 / 145)))
+    im = src.copy()
+    im.paste(Image.merge("RGB", (fine,) * 3), bx[:2])
+    im.putalpha(src.getchannel("A"))
+    _tpl = (im, card, lab, cut, mask)
+    return _tpl
+
+
+def ds_cartridge(cw):
+    """Nintendo DS karti, gercek kart fotografindan (ds_template): gri govde + beyaz etiketin
+    NINTENDO DS bandi kabukta; bandin altindaki oyuna ozel kisim etiket dokusu olarak ustune cizilir."""
+    src, card, lab, cut, _ = ds_template()
     sc = 64.0 / (lab[3] - cut)                       # oyuna ozel kisim tam 64 piksel yuksek
     cw_, ch_ = card[2] - card[0], card[3] - card[1]
     nw, nh = round(cw_ * sc), round(ch_ * sc)
@@ -713,6 +763,7 @@ if __name__ == "__main__":
     (ROOT / "tools").mkdir(exist_ok=True)
     cw = CWriter()
     font_atlas(cw, "font_s", F("seguisb.ttf", 11), 256, 128)
+    font_atlas(cw, "font_m", F("seguisb.ttf", 14), 256, 256)      # uzun basliklar (yalniz ust ekran)
     font_atlas(cw, "font_l", F("segoeuib.ttf", 17), 256, 256)
     char_table(cw)
     logo(cw)

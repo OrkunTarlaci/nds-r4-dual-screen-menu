@@ -1,0 +1,228 @@
+
+// ================================================================== ozel sahne: Giratina (Pokemon Platinum)
+// Oyun secilip durulunca: kartus yana cekilir, zeminde golge yayilir, golgeden kirmizi gozlu siluet yukselir,
+// renkleri asagidan yukari acilir. Hicbir girdi beklemez; baska oyuna gecilince golgeye geri coker.
+typedef struct { s16 x, y, z; u16 c; } GVtx;
+typedef struct { const GVtx *v; int quads, tris; s16 px, py, pz; } GPart;
+#define BOSS_WAIT  22                   // durduktan sonra baslama gecikmesi (kare)
+#define BOSS_FULL  150                  // renklerin tamamen acildigi an
+static int bossT = 0;                   // sahnenin suresi (kare)
+static int bossKind = 1;                // 1: Giratina, 2: Ho-Oh, 3: hazir model (_glb.txt), 4: Pikachu (_pika.txt), 5: Link (_link.txt), 6: tren ve Link (_st.txt), 7..23: oteki oyunlarin karakterleri (_ch.txt)
+static int bossOut = 0;                 // sahne kapaniyor
+static float bossK = 0;                 // 1: sahnede, 0: yok (cikarken azalir)
+static float bossQuake = 0;              // kukremede kartusun sarsintisi (piksel)
+static float bossE = 0;                 // kartuslarin yana cekilmesi 0..1
+#define ROAR_LEN 104
+static int bossRoar = 0;                // kukreme (kare, ROAR_LEN'den geri sayar)
+#define BOSS_SHIFT 1.06f                // kartusun sola kaymasi (dunya birimi; 66 piksel)
+#define BOSS_X 0.90f
+#define BOSS_Z (-5.35f)
+
+// bekleme dongusu: kartusa bakar, kanat cirpip havalanir, sonunda yeniden kukrer
+#define BOSS_CYC 620
+static inline int bossCyc(void) { int k = bossT - BOSS_WAIT - BOSS_FULL - ROAR_LEN; return k < 0 ? -1 : k % BOSS_CYC; }
+static inline int bossIdle(int k) { return bossCyc() == k; }
+static inline float bossAct(float a, float b) { float c = bossCyc(); return c < 0 ? 0 : easeInOut(span(c, a, a + 28)) * (1 - easeInOut(span(c, b - 28, b))); }
+
+static void actPick(int kind);           // sahneyi iste (_scenes.txt)
+static int actLoaded(int kind);
+static int topWork = 0;                  // ust ekran kayiyor ya da zemini eriyor: agir sahneler (1..4) bitmesini bekler
+static void bossStep(int want)          // want: istenen sahne, 0: yok
+{
+    if (want && want != bossKind) {     // once oteki sahne kapanir
+        if (bossK <= 0) { bossKind = want; bossT = 0; bossRoar = 0; }
+        else want = 0;
+    }
+    bossOut = !want;
+    if (want) {
+        if (bossT == 3) actPick(bossKind);
+        int rdy = bossT < 3 || bossT > BOSS_WAIT || (actLoaded(bossKind) && !(bossKind <= 4 && topWork));
+        if (bossT < 30000 && !(bossT == BOSS_WAIT && !(rdy && actReady()))) bossT++;      // kart okunana kadar bekler
+        if (bossT > BOSS_WAIT) bossK = bossK > 0.94f ? 1 : bossK + 0.06f;
+        if (bossT == BOSS_WAIT + BOSS_FULL - 6) bossRoar = ROAR_LEN;
+    } else {
+        bossK -= bossKind <= 4 ? 0.10f : 0.07f;
+        if (bossK <= 0) { bossK = 0; bossT = 0; bossRoar = 0; actPick(0); }
+    }
+    if (want && bossIdle(BOSS_CYC - 1)) bossRoar = ROAR_LEN;
+    int rt = ROAR_LEN - bossRoar;
+    bossQuake = bossRoar > 0 && rt > 26 && rt < 70 ? (70 - rt) * (bossKind == 23 ? 0.03f : bossKind >= 7 ? 0.0f : bossKind == 6 ? 0.01f : bossKind == 5 ? 0.02f : bossKind == 4 ? 0.05f : bossKind == 3 ? 0.06f : bossKind == 2 ? 0.045f : 0.09f) * bossK * sinf_(frame * 1.9f) : 0;
+    float e = bossT > BOSS_WAIT && want ? 1 : 0;
+    bossE += (e - bossE) * (want ? 0.09f : 0.20f);
+    if (bossE < 0.002f) bossE = 0;
+    if (bossRoar > 0) bossRoar--;
+}
+static inline float bossSpan(float a, float b) { return span((float)(bossT - BOSS_WAIT), a, b); }
+
+// kenari sicrayan golge lekesi
+static void bossBlob(int cx, int cy, float rx, float ry, int seed, u16 c)
+{
+    enum { N = 18 };
+    int px[N], py[N];
+    alpha(31);                          // tek cokgen kimligi: saydam isiklarla cakismasin
+    if (rx < 1.5f) return;
+    for (int i = 0; i < N; i++) {
+        int an = i * 65536 / N;
+        float k = 1 + (sinLerp((s16)(an * 3 + seed * 7919)) * 0.16f + sinLerp((s16)(an * 7 + seed * 4001 + frame * 160)) * 0.13f) / 4096.0f;
+        px[i] = cx + (int)(cosLerp((s16)an) * rx * k / 4096);
+        py[i] = cy + (int)(sinLerp((s16)an) * ry * k / 4096);
+    }
+    for (int i = 0; i < N; i++) { int j = (i + 1) % N; glTriangleFilled(cx, cy, px[i], py[i], px[j], py[j], c); }
+}
+
+// golgeden cikan kivranan kol: dibi kalin, ucu ince
+static void bossArm(int x0, int y0, float len, int seed, float lean, u16 c)
+{
+    enum { N = 8 };
+    if (len < 4) return;
+    float x = x0, y = y0, st = len / N, t = frame / 60.0f;
+    int lx = 0, ly = 0, rx = 0, ry = 0;
+    alpha(31);
+    for (int i = 0; i <= N; i++) {
+        float an = lean + sinf_(t * 2.6f + seed * 1.7f + i * 0.55f) * (0.10f + i * 0.13f);
+        float w = (1 - i / (float)N) * (3.2f + len * 0.05f), c1 = sinf_(an + 1.5708f), s1 = sinf_(an);
+        int ax = (int)(x - c1 * w), ay = (int)(y - s1 * w), bx = (int)(x + c1 * w), by = (int)(y + s1 * w);
+        if (i) { glTriangleFilled(lx, ly, rx, ry, bx, by, c); if (i < N) glTriangleFilled(lx, ly, bx, by, ax, ay, c); }
+        lx = ax; ly = ay; rx = bx; ry = by;
+        x += s1 * st; y -= c1 * st;
+    }
+}
+
+static float bossFeetY(void) { return FLOOR_SY + 14; }          // ayaklarin ekran satiri
+static float bossScreenX(void) { return 128 + BOSS_X * CAM_F * 96 / -BOSS_Z; }
+
+// arka katman: zemin grilesir, golge yayilir
+static void giBack(void)
+{
+    if (bossK <= 0) return;
+    float g = bossSpan(0, 40) * bossK, full = bossSpan(95, BOSS_FULL);
+    int fl = FLOOR_SY, sx = (int)bossScreenX(), fy = (int)bossFeetY();
+    u16 hi = mixColor(RGB15(17, 16, 19), RGB15(15, 10, 19), full), lo = mixColor(RGB15(6, 6, 7), RGB15(5, 3, 8), full);
+    alpha((int)(27 * g));
+    if (g > 0.03f) glBoxFilledGradient(0, 0, 255, fl, lo, hi, hi, lo);
+    alpha((int)(27 * g));
+    if (g > 0.03f) glBoxFilledGradient(0, fl, 255, 191, hi, lo, lo, hi);
+    spr(glowImg, sx, fy - 58, FX(1.7f), FX(1.35f), mixColor(RGB15(24, 23, 26), RGB15(22, 13, 24), full), (int)(17 * g));
+    u16 ink = RGB15(1, 0, 2);
+    float r = easeOut(bossSpan(2, 46)) * bossK;
+    bossBlob(sx, fy + 1, 84 * r, 15 * r, 1, ink);
+    static const s8 sp[5][4] = { { -98, 10, 13, 4 }, { 62, 24, 15, 5 }, { -52, 28, 17, 5 }, { 14, 34, 11, 4 }, { 74, -7, 9, 2 } };
+    for (int i = 0; i < 5; i++) {
+        float q = easeOut(bossSpan(14 + i * 5, 34 + i * 5)) * bossK;
+        bossBlob(sx + sp[i][0], fy + sp[i][1], sp[i][2] * q, sp[i][3] * q, i + 2, ink);
+    }
+    // kollar: once uzanip Giratina'yi cikarir, renkler acilinca kisalip yerde kivranir
+    static const s8 ar[6][3] = { { -74, 2, -28 }, { -48, 8, -12 }, { -18, 10, 6 }, { 24, 10, -5 }, { 54, 7, 14 }, { 78, 1, 30 } };
+    for (int i = 0; i < 6; i++) {
+        float q = easeOut(bossSpan(16 + i * 4, 52 + i * 4)) * (1 - 0.72f * full) * bossK;
+        bossArm(sx + ar[i][0], fy + ar[i][1], (64 + (i * 37) % 34) * q, i, ar[i][2] / 57.0f, ink);
+    }
+    // kukreme: yerden savrulan golge parcalari
+    int rt = ROAR_LEN - bossRoar - 26;
+    if (bossRoar > 0 && rt > 0 && rt < 50) {
+        alpha(31);
+        for (int i = 0; i < 14; i++) {
+            float vx = (i - 6.5f) * 0.42f + ((i * 5) % 3 - 1) * 0.3f, vy = 1.9f + (i * 7) % 5 * 0.35f;
+            int x = sx + (int)((i - 6.5f) * 9 + vx * rt), y = fy + 4 - (int)(vy * rt - 0.062f * rt * rt), z = 2 + (i * 3) % 4, an = rt * (900 + i * 130);
+            if (y > fy + 24) continue;
+            int cx = cosLerp((s16)an) * z >> 12, sn = sinLerp((s16)an) * z >> 12;
+            glTriangleFilled(x + cx, y + sn, x - sn, y + cx, x - cx * 2, y - sn * 2, i % 3 ? ink : RGB15(20, 2, 6));
+        }
+    }
+    // golgeden yukselen parcaciklar
+    float w = bossSpan(18, 40) * (1 - 0.6f * full) * bossK;
+    for (int i = 0; i < 9 && w > 0; i++) {
+        int life = (frame * 2 + i * 41) % 96;
+        int x = sx - 84 + (i * 53) % 168 + (sinLerp((s16)(frame * 300 + i * 9000)) >> 10);
+        spr(dotImg, x, fy - life, FX(0.22f), FX(0.30f), ink, (int)(26 * w * (1 - life / 96.0f)));
+    }
+}
+
+typedef struct { int mode, k, front; } BossTint;                // mode 0: oldugu gibi, 1: tek karisim, 2: asagidan yukari
+static u16 bossSh = RGB15(1, 0, 2);
+
+ITCM_CODE ARM_CODE static u16 bossCol(u32 c, int y, const BossTint *t)
+{
+    int k = t->k;                                               // 0: renk, 32: golge
+    if (t->mode == 2) {
+        int d = y - t->front;                                   // cephenin ustu golge, alti renk; sinir kor gibi
+        k = d <= 0 ? 0 : d >= 1024 ? 32 : d >> 5;
+        if (d > -700 && d < 500) {
+            int q = d < 0 ? (d + 700) >> 5 : (500 - d) >> 5;    // 0..21
+            u32 h = RGB15(31, 7, 12);
+            return ((((c & 0x7C1F) * (32 - q) + (h & 0x7C1F) * q) >> 5) & 0x7C1F) | ((((c & 0x3E0) * (32 - q) + (h & 0x3E0) * q) >> 5) & 0x3E0);
+        }
+    }
+    return ((((c & 0x7C1F) * (32 - k) + (bossSh & 0x7C1F) * k) >> 5) & 0x7C1F) | ((((c & 0x3E0) * (32 - k) + (bossSh & 0x3E0) * k) >> 5) & 0x3E0);
+}
+// koselerde bukulme (2048 = 1 birim): boyun yukari dogru, kuyruk geriye dogru, kanat zari dalga
+static struct { int by, bz, nx, nz, tx, ty, tp, wa, wp; } bend;
+#define BEND_Y 2867
+#define BEND_Z (-2700)
+ITCM_CODE ARM_CODE static void bossBend(int kind, int *x, int *y, int *z)
+{
+    if (kind == 1) {
+        int h = *y - bend.by, q = bend.bz - *z;
+        if (h > 0) { h = h * h >> 11; *x += h * bend.nx >> 12; *z += h * bend.nz >> 12; }
+        if (q > 0) {
+            int q2 = q * q >> 11, a = bend.tp + (*z << 2);
+            *x += (q2 * bend.tx >> 12) * sinLerp((s16)a) >> 12;
+            *y += (q2 * bend.ty >> 12) * (4096 + sinLerp((s16)(a + 9000))) >> 12;
+        }
+    } else if (kind == 3) {                                     // yelpaze kuyruk: asagi dogru
+        int d = -*y;
+        if (d > 0) { int q2 = d * d >> 11, a = bend.tp + (d << 2); *x += (q2 * bend.tx >> 12) * sinLerp((s16)a) >> 12; *z += (q2 * bend.ty >> 12) * sinLerp((s16)(a + 7000)) >> 12; }
+    } else {
+        int d = *x < 0 ? -*x : *x;
+        *z += (d * bend.wa >> 12) * sinLerp((s16)(bend.wp + d * 11 - *y * 5)) >> 12;
+    }
+}
+ITCM_CODE ARM_CODE static void bossVerts(const GVtx *v, int n, int py, const BossTint *t, int kind)
+{
+    for (; n > 0; n--, v++) {
+        int x = v->x, y = v->y, z = v->z;
+        GFX_COLOR = t->mode ? bossCol(v->c, y + py, t) : v->c;
+        if (kind) bossBend(kind, &x, &y, &z);
+        GFX_VERTEX16 = (u16)x | (u32)(u16)y << 16;
+        GFX_VERTEX16 = (u16)z;
+    }
+}
+// parca: once ust parcanin (varsa) sonra kendi donusu
+static void pivotDraw(const GPart *p, float rx, float ry, float rz)
+{
+    glTranslatef32(p->px, p->py, p->pz);
+    if (rz != 0) glRotateZi(deg(rz));
+    if (ry != 0) glRotateYi(deg(ry));
+    if (rx != 0) glRotateXi(deg(rx));
+}
+static void partDraw(const GPart *p, int kind, const BossTint *t)
+{
+    glBegin(GL_QUADS);
+    bossVerts(p->v, p->quads * 4, p->py, t, kind);
+    glEnd();
+    glBegin(GL_TRIANGLES);
+    bossVerts(p->v + p->quads * 4, p->tris * 3, p->py, t, kind);
+    glEnd();
+}
+
+static float bossEyeX, bossEyeY, bossEyeA;                      // gozlerin ekrandaki yeri (isik icin)
+
+static void giDraw(void);                                        // _gira.txt (karttan okunan model)
+
+// on katman: gozlerin kizil isigi, kukreme halkasi
+static void giFront(void)
+{
+    int ft = ROAR_LEN - bossRoar - 26;                          // kizil parlama
+    if (bossRoar > 0 && ft >= 0 && ft < 14 && bossK > 0) box(0, 0, 255, 191, RGB15(31, 4, 8), (14 - ft) * 5 / 14);
+    if (bossEyeA > 0) {
+        int x = (int)bossEyeX, y = (int)bossEyeY;
+        spr(glowImg, x, y, FX(0.42f), FX(0.20f), RGB15(31, 3, 6), (int)(20 * clampf(bossEyeA, 0, 1)));
+        spr(dotImg, x - 4, y, FX(0.20f), FX(0.16f), RGB15(31, 14, 12), (int)(27 * clampf(bossEyeA, 0, 1)));
+        spr(dotImg, x + 4, y, FX(0.20f), FX(0.16f), RGB15(31, 14, 12), (int)(27 * clampf(bossEyeA, 0, 1)));
+    }
+    int rt = ROAR_LEN - bossRoar - 26;                          // agzin acildigi an
+    if (bossRoar > 0 && rt > 0 && rt < 44 && bossK > 0) {
+        float r = easeOut(rt / 44.0f);
+        dotRing((int)bossEyeX, (int)bossEyeY + 6, 12 + r * 130, 10 + r * 95, 0.30f + 0.2f * r, RGB15(31, 6, 10), (int)(26 * (1 - r)), r * 0.5f);
+    }
+}

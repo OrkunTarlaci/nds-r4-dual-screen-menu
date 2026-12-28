@@ -1,0 +1,231 @@
+
+// ================================================================== ozel sahne: Ho-Oh (Pokemon HeartGold)
+// Mavi gok, beyaz bulutlar; Ho-Oh kuyrugundan yildizlar dokerek uzaktan sola ucar,
+// donup saga gelir ve kartusa (sola) bakarak havada asili kalir.
+#include "hooh.h"
+#define HO_X 1.10f
+#define HO_Y (-0.06f)
+#define HO_Z (-5.35f)
+#define HO_LAND 136.0f                  // yerine vardigi an
+#define HO_C0 300                       // bekleme dongusunde kartusun arkasindan attigi tur
+#define HO_C1 470
+typedef struct { float x, y, z, yaw, air; } HoPos;              // air: 1 ucusta (one yatik), 0 asili
+
+// konum yalniz zamana bagli: yildiz izi ayni islevin gecmisinden cizilir
+static HoPos hoPos(float tf)
+{
+    static const float key[6][5] = {                            // an, x, y, z, yon
+        { 0, 12.0f, 1.9f, -14.5f, -88 }, { 30, 4.7f, 1.7f, -11.6f, -86 }, { 58, 1.05f, 1.2f, -9.4f, -72 },
+        { 84, 0.85f, 0.7f, -7.4f, 6 }, { 108, 1.95f, 0.15f, -5.8f, 18 }, { HO_LAND, HO_X, HO_Y, HO_Z, -50 } };
+    HoPos p = { HO_X, HO_Y, HO_Z, -50, 0 };
+    if (tf < 0) tf = 0;
+    if (tf < HO_LAND) {
+        int i = 0;
+        while (i < 4 && tf >= key[i + 1][0]) i++;
+        float h = key[i + 1][0] - key[i][0], u = (tf - key[i][0]) / h, v[4];
+        for (int c = 0; c < 4; c++) {                           // Hermite; varista hiz sifir
+            float a = key[i][c + 1], b = key[i + 1][c + 1];
+            float ma = i ? (b - key[i - 1][c + 1]) / (key[i + 1][0] - key[i - 1][0]) : (b - a) / h;
+            float mb = i < 4 ? (key[i + 2][c + 1] - a) / (key[i + 2][0] - key[i][0]) : 0;
+            float u2 = u * u, u3 = u2 * u;
+            v[c] = (2 * u3 - 3 * u2 + 1) * a + (u3 - 2 * u2 + u) * h * ma + (3 * u2 - 2 * u3) * b + (u3 - u2) * h * mb;
+        }
+        p.x = v[0]; p.y = v[1]; p.z = v[2]; p.yaw = v[3];
+        p.air = 1 - easeInOut(span(tf, 92, HO_LAND));
+        return p;
+    }
+    int c = (int)tf - BOSS_FULL - ROAR_LEN;
+    if (c < 0) return p;
+    float cf = c % BOSS_CYC, q = easeInOut(span(cf, HO_C0, HO_C1));
+    if (q > 0 && q < 1) {
+        float th = q * 6.2831853f;
+        p.x -= 1.75f * sinf_(th); p.z -= 1.75f * (1 - cosf_(th)); p.y += 0.30f * sinf_(q * 3.14159f);
+        p.yaw -= 360 * q;
+        p.air = easeInOut(span(cf, HO_C0, HO_C0 + 36)) * (1 - easeInOut(span(cf, HO_C1 - 40, HO_C1)));
+    }
+    return p;
+}
+
+static float hoSX, hoSY;                                        // govdenin ekrandaki yeri
+static float hoPh = 0;                                          // kanat evresi
+#define HO_S 0.76f
+static struct { HoPos p; float hx, tx, roar, wind, look, glide, brake, hang, flap, tip, yaw, pitch, bank, m[9]; } hs;
+
+static void hoPose(float tf)
+{
+    float t = frame / 60.0f, rt = ROAR_LEN - bossRoar, cyc = tf - BOSS_FULL - ROAR_LEN;
+    HoPos p = hoPos(tf);
+    hs.roar = bossRoar > 0 ? easeInOut(span(rt, 22, 36)) * (1 - easeInOut(span(rt, 68, 90))) : 0;
+    hs.wind = bossRoar > 0 ? easeInOut(span(rt, 0, 16)) * (1 - easeInOut(span(rt, 18, 30))) : 0;
+    hs.look = bossAct(70, 220);
+    hs.glide = tf < HO_LAND ? bossSpan(54, 68) * (1 - bossSpan(90, 102)) : cyc > 0 ? bossAct(HO_C0 + 45, HO_C1 - 25) : 0;    // donerken kanat acik suzulur
+    hs.brake = bossSpan(106, 120) * (1 - bossSpan(HO_LAND, HO_LAND + 14));              // yerine gelirken gucle cirpar
+    hoPh += 0.088f + 0.07f * p.air + 0.09f * hs.brake + 0.12f * hs.roar;
+    if (hoPh > 6.2831853f) hoPh -= 6.2831853f;
+    hs.hang = 1 - p.air;
+    float amp = (25 + 9 * hs.brake + 6 * p.air) * (1 - 0.88f * hs.glide) * (1 - 0.65f * hs.roar), base = 27 * hs.hang + 20 * p.air * (1 - hs.glide) + 6 * p.air + 26 * hs.roar - 22 * hs.wind;
+    hs.flap = base + amp * sinf_(hoPh);
+    hs.tip = 6 + 20 * sinf_(hoPh - 1.05f) * (1 - 0.85f * hs.glide) * (1 - 0.5f * hs.roar) + 8 * hs.roar;
+    float dy = hoPos(tf + 2).yaw - hoPos(tf - 2).yaw;           // donuse yatar
+    if (dy > 180) dy -= 360; else if (dy < -180) dy += 360;
+    hs.bank = clampf(-1.9f * dy, -30, 30) * p.air;
+    p.y += hs.hang * (0.060f * sinf_(hoPh - 2.4f) + 0.035f * sinf_(t * 1.1f)) + 0.05f * hs.roar;
+    p.x += hs.hang * 0.03f * sinf_(t * 0.8f) + hs.roar * 0.012f * ((frame & 2) ? 1 : -1);
+    if (bossOut) { float o = (1 - bossK) * (1 - bossK); p.x += 2.6f * o; p.y += 1.9f * o; }     // yukari ucup gider
+    hs.yaw = p.yaw + hs.hang * (4 * sinf_(t * 0.7f) - 8 * hs.look);
+    hs.pitch = 58 * p.air + 4 * sinf_(hoPh - 1.5f) * hs.hang - 9 * hs.wind + 5 * hs.roar - 14 * hs.brake;
+    hs.p = p;
+    hs.hx = -50 * p.air - 4 * sinf_(hoPh - 1.5f) * hs.hang + 3 * sinf_(t * 1.7f) + 14 * hs.wind - 22 * hs.roar + 12 * hs.look;     // bas ve kuyruk egimi
+    hs.tx = 10 * sinf_(hoPh - 2.2f) * hs.hang - 12 * p.air + 10 * hs.brake;
+    float cy = cosLerp(deg(hs.yaw)) / 4096.0f, sy = sinLerp(deg(hs.yaw)) / 4096.0f, cx = cosLerp(deg(hs.pitch)) / 4096.0f, sx = sinLerp(deg(hs.pitch)) / 4096.0f;
+    float cz = cosLerp(deg(hs.bank)) / 4096.0f, sz = sinLerp(deg(hs.bank)) / 4096.0f;   // Ry * Rx * Rz
+    hs.m[0] = cy * cz + sy * sx * sz; hs.m[1] = -cy * sz + sy * sx * cz; hs.m[2] = sy * cx;
+    hs.m[3] = cx * sz;                hs.m[4] = cx * cz;                 hs.m[5] = -sx;
+    hs.m[6] = -sy * cz + cy * sx * sz; hs.m[7] = sy * sz + cy * sx * cz; hs.m[8] = cy * cx;
+}
+// model noktasi -> ekran
+static void hoPt(float x, float y, float z, float *sx, float *sy)
+{
+    const float *m = hs.m;
+    project(hs.p.x + HO_S * (m[0] * x + m[1] * y + m[2] * z), hs.p.y + HO_S * (m[3] * x + m[4] * y + m[5] * z), hs.p.z + HO_S * (m[6] * x + m[7] * y + m[8] * z), sx, sy);
+}
+static void hoDisc(int cx, int cy, int rx, int ry, int n, int arc, u16 c)       // arc: 32768 tam, 16384 yarim daire
+{
+    int px = cx + rx, py = cy;
+    for (int i = 1; i <= n; i++) {
+        int an = i * arc / n, x = cx + (rx * cosLerp((s16)an) >> 12), y = cy + (ry * sinLerp((s16)an) >> 12);
+        glTriangleFilled(cx, cy, px, py, x, y, c);
+        px = x; py = y;
+    }
+}
+
+// kuyruktan dokulen dort koseli yildizlar; her biri dogdugu yerde kalir, parildayarak suzulur
+static void hoStars(float tf, float k)
+{
+    enum { N = 13, EV = 6 };
+    static struct { int id; float x, y, px; } born[N];          // dogum yeri bir kez hesaplanir
+    int T = (int)tf;
+    for (int i = 0; i < N; i++) {
+        int age = i * EV + T % EV, id = (T - age) / EV;
+        if (T - age < 4) break;
+        int sl = id % N;
+        if (born[sl].id != id + 1) {
+            HoPos b = hoPos(T - age - 3);
+            float px = CAM_F * 96 / -b.z, h = 1 - b.air;
+            u32 q = (u32)id * 2654435761u;
+            project(b.x + h * 0.75f, b.y - h * 0.95f, b.z, &born[sl].x, &born[sl].y);
+            born[sl].x += ((int)(q >> 24) - 128) * px * 0.0065f; born[sl].y += ((int)(q >> 16 & 255) - 128) * px * 0.0050f;
+            born[sl].px = px; born[sl].id = id + 1;
+        }
+        float x = born[sl].x, y = born[sl].y + age * 0.30f, px = born[sl].px;
+        u32 q = (u32)id * 2654435761u;
+        float l = age / (float)(N * EV), tw = 0.55f + 0.45f * sinf_(age * 0.33f + id), z = (2.6f + px * 0.13f + (q >> 8 & 3) * 0.6f) * tw * (1 - l * l);
+        if (z < 1) continue;
+        int X = (int)x, Y = (int)y, Z = (int)(z + 0.5f), w = Z > 4 ? 2 : 1;
+        u16 c = id & 1 ? RGB15(31, 31, 31) : RGB15(23, 30, 31);
+        spr(dotImg, X, Y, FX(z * 0.055f), FX(z * 0.055f), RGB15(18, 28, 31), (int)(17 * k * (1 - l)));
+        alpha(31);
+        glTriangleFilled(X, Y - Z, X + w, Y, X - w, Y, c); glTriangleFilled(X, Y + Z, X - w, Y, X + w, Y, c);
+        glTriangleFilled(X - Z, Y, X, Y - w, X, Y + w, c); glTriangleFilled(X + Z, Y, X, Y + w, X, Y - w, c);
+    }
+}
+
+static void hoBack(void)
+{
+    if (bossK <= 0) return;
+    float tf = bossT - BOSS_WAIT, g = bossSpan(0, 34) * bossK, near = bossSpan(84, HO_LAND) * bossK;
+    int fl = FLOOR_SY, a = (int)(30 * g);
+    if (tf < 0) tf = 0;
+    hoPose(tf);
+    project(hs.p.x, hs.p.y, hs.p.z, &hoSX, &hoSY);
+    if (g > 0.03f) {
+        u16 top = RGB15(2, 10, 23), mid = RGB15(11, 21, 30), dark = RGB15(1, 4, 11), flr = RGB15(8, 16, 25);
+        alpha(a); glBoxFilledGradient(0, 0, 255, fl, top, mid, mid, top);
+        alpha(a); glBoxFilledGradient(0, fl, 255, 191, flr, dark, dark, flr);
+        // beyaz bulutlar: duz tabanli, tombul; yavasca saga suzulur
+        static const s16 cl[3][4] = { { 40, 0, 20, 10 }, { 170, 4, 27, 7 }, { 300, -62, 13, 14 } };       // x, ufka gore y, boy, hiz
+        for (int i = 0; i < 3; i++) {
+            int x = (cl[i][0] + frame * cl[i][3] / 100) % 380 - 60, y = fl + cl[i][1];
+            float z = cl[i][2];
+            spr(glowImg, x, y - (int)(z * 0.5f), FX(z * 0.075f), FX(z * 0.040f), C_WHITE, (int)(14 * g));
+            alpha((int)(29 * g));
+            static const s16 pf[5][4] = { { -155, 62, 48, 0 }, { 165, 70, 52, 0 }, { -78, 78, 88, 1 }, { 82, 82, 80, 1 }, { 4, 92, 122, 1 } };   // x, en, boy (yuzde), parlak
+            for (int k = 0, zi = cl[i][2]; k < 5; k++) hoDisc(x + zi * pf[k][0] / 100, y, zi * pf[k][1] / 100, -zi * pf[k][2] / 100, 7, 16384, pf[k][3] ? RGB15(30, 31, 31) : RGB15(27, 30, 31));
+        }
+    }
+    // zemindeki golge: alcaldikca koyulasir
+    if (near > 0) spr(glowImg, (int)hoSX + 4, FLOOR_SY + 17, FX(1.10f), FX(0.17f), RGB15(1, 2, 7), (int)(22 * near * (1 - 0.6f * hs.p.air)));
+    if (tf > 2) hoStars(tf, bossK);
+}
+
+static void hoDraw(void)
+{
+    float tf = bossT - BOSS_WAIT, t = frame / 60.0f;
+    if (bossK <= 0 || tf <= 2) return;
+    HoPos p = hs.p;
+    float roar = hs.roar, wind = hs.wind, look = hs.look, glide = hs.glide, hang = hs.hang, flap = hs.flap, tip = hs.tip;
+    float nx = 0.06f * sinf_(t * 1.4f) - 0.08f * look, nz = 0.05f * sinf_(hoPh + 0.6f) - 0.14f * wind + 0.06f * roar;
+    bend.nx = floattof32(nx); bend.nz = floattof32(nz); bend.by = 1434; bend.bz = -32000;
+    bend.tx = floattof32(0.10f + 0.05f * p.air); bend.ty = floattof32(0.10f);
+    bend.tp = (int)(-hoPh * 10430); bend.wa = floattof32(0.055f); bend.wp = -(int)(hoPh * 10430);
+
+    glPushMatrix();
+    glTranslatef32(floattof32(p.x), floattof32(p.y), floattof32(p.z));
+    glRotateYi(deg(hs.yaw));
+    glRotateXi(deg(hs.pitch));
+    if (hs.bank != 0) glRotateZi(deg(hs.bank));
+    int s = floattof32(HO_S * 2);
+    glScalef32(s, s, s);
+    BossTint tn = { 0, 0, 0 };                                  // uzakta gok renginden belirir
+    float col = bossSpan(8, 40) * (bossOut ? bossK : 1);
+    bossSh = RGB15(11, 21, 30);
+    if (col < 1) { tn.mode = 1; tn.k = 32 - (int)(32 * col); }
+    glBindTexture(0, 0);
+    alpha(31);
+    partDraw(&oPart[O_BODY], 1, &tn);
+    glPushMatrix();
+    pivotDraw(&oPart[O_TAIL], hs.tx, 5 * sinf_(t * 1.2f), 0);
+    partDraw(&oPart[O_TAIL], 3, &tn);
+    glPopMatrix(1);
+    glPushMatrix();
+    glTranslatef32((int)(0.49f * nx * 2048), 0, (int)(0.49f * nz * 2048));
+    pivotDraw(&oPart[O_HEAD], hs.hx, 7 * sinf_(t * 0.6f) - 20 * look, -30 * nx);
+    partDraw(&oPart[O_HEAD], 0, &tn);
+    partDraw(&oPart[O_EYES], 0, &tn);
+    glTranslatef32(oPart[O_JAW].px - oPart[O_HEAD].px, oPart[O_JAW].py - oPart[O_HEAD].py, oPart[O_JAW].pz - oPart[O_HEAD].pz);
+    glRotateXi(deg(5 + 3 * sinf_(t * 1.3f) + roar * (31 + 4 * sinf_(t * 38))));
+    partDraw(&oPart[O_JAW], 0, &tn);
+    glPopMatrix(1);
+    for (int i = 0; i < 2; i++) {
+        float m = i ? 1 : -1;
+        const GPart *in = &oPart[i ? O_WINGR : O_WINGL], *ou = &oPart[i ? O_TIPR : O_TIPL];
+        glPushMatrix();
+        pivotDraw(in, -10 * cosf_(hoPh) * (1 - glide), m * (8 * hang - 10 * wind), m * flap);
+        partDraw(in, 2, &tn);
+        glTranslatef32(ou->px - in->px, ou->py - in->py, ou->pz - in->pz);
+        glRotateZi(deg(m * tip));
+        partDraw(ou, 2, &tn);
+        glPopMatrix(1);
+    }
+    glPopMatrix(1);
+    hoPt(0, 1.42f, 1.45f, &bossEyeX, &bossEyeY);                // gaganin ucu
+}
+
+static void hoFront(void)
+{
+    if (bossK <= 0) return;
+    float tf = bossT - BOSS_WAIT;
+    float land = span(tf, HO_LAND - 10, HO_LAND + 26);          // varinca altin halka
+    if (land > 0 && land < 1) dotRing(hoSX, hoSY, 20 + 95 * easeOut(land), 16 + 74 * easeOut(land), 0.26f, RGB15(31, 25, 10), (int)(24 * (1 - land) * bossK), land * 0.6f);
+    int rt = ROAR_LEN - bossRoar - 24;
+    if (bossRoar > 0 && rt >= 0) {
+        if (rt < 14) box(0, 0, 255, 191, RGB15(31, 27, 14), (14 - rt) * 5 / 14);
+        for (int k = 0; k < 2; k++) {
+            float r = (rt - k * 11) / 44.0f;
+            if (r <= 0 || r >= 1) continue;
+            r = easeOut(r);
+            dotRing((int)bossEyeX, (int)bossEyeY, 8 + r * 130, 7 + r * 95, 0.28f + 0.2f * r, k ? RGB15(31, 14, 8) : RGB15(31, 27, 12), (int)(25 * (1 - r)), r * 0.5f);
+        }
+    }
+}
+

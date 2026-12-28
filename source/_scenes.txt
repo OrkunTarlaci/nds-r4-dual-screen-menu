@@ -1,0 +1,20 @@
+
+// ------------------------------------------------------------------ hangi sahne?
+static const char *sceneFile(int kind) { return kind >= CH_FIRST ? chScene[kind - CH_FIRST].file : kind == 5 ? "link" : kind == 6 ? "st" : kind == 1 ? "giratina" : NULL; }
+static void actPick(int kind)
+{
+    actSet.tex[0] = actSet.tex[1] = NULL;
+    const char *f = sceneFile(kind); if (f) { if (scn.fd >= 0 && scn.want != f) scnClose(); scn.want = f; }
+}
+static int actLoaded(int kind)            // sahne okundu mu (dokularini da istet)
+{
+    const char *f = sceneFile(kind); if (!f || scn.bad == f) return 1;
+    if (scn.have != f) return 0;
+    const int *h = (const int *)scn.buf;
+    for (int k = 0; k < h[1] && k < 2; k++) { actSet.pal[k] = (const u16 *)(scn.buf + h[4 + k * 2]); actSet.tex[k] = (const u32 *)(scn.buf + h[5 + k * 2]); }
+    return 1;
+}
+static int sceneOk(void) { const char *f = sceneFile(bossKind); return !f || scn.have == f; }      // dosya kartta yoksa yalniz arka plan cizilir
+static void bossBack(void)  { if (bossKind >= CH_FIRST) { chBack(); return; } switch (bossKind) { case 6: stBack(); break; case 5: lkBack(); break; case 4: pkBack(); break; case 3: gmBack(); break; case 2: hoBack(); break; default: giBack(); } }
+static void bossDraw(void)  { if (!sceneOk()) return; if (bossKind >= CH_FIRST) { chDraw(); return; } switch (bossKind) { case 6: stDraw(); break; case 5: lkDraw(); break; case 4: pkDraw(); break; case 3: gmDraw(); break; case 2: hoDraw(); break; default: giDraw(); } }
+static void bossFront(void) { if (!sceneOk()) return; if (bossKind >= CH_FIRST) { chFront(); return; } switch (bossKind) { case 6: stFront(); break; case 5: lkFront(); break; case 4: pkFront(); break; case 3: gmFront(); break; case 2: hoFront(); break; default: giFront(); } }

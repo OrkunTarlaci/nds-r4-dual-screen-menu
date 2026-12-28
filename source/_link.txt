@@ -1,0 +1,150 @@
+
+// ================================================================== karakter sahnesi: Zelda Phantom Hourglass
+// Link ve kilici karttan gelir (link.scn, tools/zelda.py): gercek doku, isik ve iskelet 3B motorda (_ch.txt).
+// Sahile kosarak gelir, one takla atip durur, kartusa doner; dokununca (ve donguyle) kilic savurup donme saldirisi yapar.
+#define L_HANDL_X 2932
+#define L_HANDL_Y 7032
+#define L_HANDL_Z 1898
+#define L_TIP_X 11754
+#define L_TIP_Y 6934
+#define L_TIP_Z 1928
+#define L_EYE_X 882
+#define L_EYE_Y 9448
+#define L_EYE_Z 4478
+#define L_HANDL 9                       // kilicin baglandigi kemik (sol el)
+enum { L_WAIT, L_DASH, L_ROLL, L_LOOK, L_SPIN, L_SLASH };
+#define LK_X 1.0f
+#define LK_Z (-5.5f)
+#define LK_S 0.64f
+#define LK_ROLL 56.0f                   // taklanin basladigi an
+#define LK_STOP 80.0f                   // durdugu an
+static float lkSx = 200, lkSy = 150, lkTipX[12], lkTipY[12], lkHx[12], lkHy[12], lkEyeX[2], lkEyeY[2], lkEyeA = 0, lkSword = 0, lkRun = 0;
+static int lkTrailN = 0;
+
+static void lkBack(void)
+{
+    if (bossK <= 0) return;
+    float g = bossSpan(0, 30) * bossK;
+    int fl = FLOOR_SY, a = (int)(29 * g), sx = 128 + (int)(LK_X * CAM_F * 96 / -LK_Z);
+    (void)a; if (g < 0.03f) return;
+    bkA = (int)(29 * g); const u16 W = RGB15(31, 31, 31), WS = RGB15(24, 29, 31);
+    chSky(RGB15(5, 15, 30), RGB15(22, 29, 31), RGB15(30, 26, 17), RGB15(25, 19, 11)); chClouds(3, W, WS);
+    bk(); glBoxFilledGradient(0, fl - 20, 255, fl, RGB15(6, 19, 28), RGB15(7, 25, 28), RGB15(7, 25, 28), RGB15(6, 19, 28));      // deniz
+    bk(); elp(222, fl - 19, 34, 15, RGB15(9, 23, 10), RGB15(6, 17, 10), 1); elp(206, fl - 19, 16, 24, RGB15(17, 14, 11), RGB15(9, 16, 10), 1);      // ada
+    {   int bx = 128 + (frame >> 3) % 60, by = fl - 17 + (sinLerp((s16)(frame * 130)) >> 11);                       // yelkenli
+        bk(); tr3(bx - 9, by, bx + 10, by, bx + 6, by + 5, RGB15(24, 7, 5)); tr3(bx - 9, by, bx + 6, by + 5, bx - 6, by + 5, RGB15(24, 7, 5)); rct(bx, by - 16, bx, by, RGB15(14, 8, 4)); tr3(bx + 1, by - 16, bx + 9, by - 3, bx + 1, by - 3, W); tr3(bx - 1, by - 13, bx - 1, by - 3, bx - 6, by - 3, RGB15(29, 29, 27)); }
+    bk(); for (int i = 0; i < 6; i++) { int x = (i * 47 + (frame >> 2)) % 280 - 20, y = fl - 14 + (i * 5) % 12; rct(x, y, x + 9 + i % 3 * 4, y, RGB15(24, 31, 31)); }
+    {   int w = sinLerp((s16)(frame * 90)) >> 11; bk(); for (int i = 0; i < 9; i++) elp(i * 32, fl + 1 + w, 19, 4, W, RGB15(18, 29, 30), 0); }                                     // kiyi kopugu
+    palm(238, fl + 10, 74); bk(); elp(238, fl + 11, 20, 6, RGB15(9, 22, 6), RGB15(6, 16, 4), 1);
+    bk(); elp(122, fl + 13, 6, 5, RGB15(31, 20, 17), RGB15(28, 13, 12), 1); chStarB(214, fl + 22, 6, RGB15(31, 15, 9)); elp(150, fl + 25, 3, 2, W, WS, 0);      // kabuk, deniz yildizi
+    float near = bossSpan(LK_ROLL - 30, LK_STOP);               // golge
+    spr(glowImg, (int)lkSx, fl + 15, FX(0.42f), FX(0.08f), RGB15(10, 6, 2), (int)(24 * bossK * (0.4f + 0.6f * near)));
+    (void)sx; (void)lkSy;
+}
+
+static void lkDraw(void)
+{
+    float tf = bossT - BOSS_WAIT, t = frame / 60.0f;
+    if (bossK <= 0 || tf < 6) return;
+    float rt = ROAR_LEN - bossRoar, cyc = bossCyc();
+    chD = &chDef[0]; chLight();
+    // ---- govde: kos -> takla -> bekle; donguyle etrafa bakma, arada tek kilic darbesi
+    float run = 1 - span(tf, LK_ROLL - 4, LK_ROLL + 2), roll = span(tf, LK_ROLL, LK_STOP);
+    chClip(L_WAIT, t, chM);
+    if (tf < LK_STOP + 10) {
+        if (tf < LK_ROLL + 2) chClip(L_DASH, tf / 60.0f * 1.15f, chM);
+        else chClip(L_ROLL, roll * chLen(L_ROLL), chM);
+        if (tf >= LK_STOP) { float k = span(tf, LK_STOP, LK_STOP + 10); chClip(L_ROLL, chLen(L_ROLL), chM); chBlend(L_WAIT, t, k); }
+        else if (tf >= LK_ROLL - 4 && tf < LK_ROLL + 2) { float k = span(tf, LK_ROLL - 4, LK_ROLL + 2); chBlend(L_ROLL, 0, k); }
+    }
+    float look = cyc >= 60 && cyc < 60 + 75 ? 1 : 0;
+    if (look) { float s = (cyc - 60) / 60.0f; chBlend(L_LOOK, s, span(cyc, 60, 66) * (1 - span(cyc, 129, 135))); }
+    float sword = 0, spin = 0;
+    if (bossRoar > 0) {                                          // kilic: once darbe, sonra donme saldirisi
+        sword = span(rt, 0, 3) * (1 - span(rt, 82, 86));
+        if (rt < 34) chBlend(L_SLASH, rt / 34.0f * chLen(L_SLASH), span(rt, 0, 6));
+        else if (rt < 70) { spin = span(rt, 34, 66); chBlend(L_SPIN, spin * chLen(L_SPIN), 1); }
+        else chBlend(L_SPIN, chLen(L_SPIN), 1 - span(rt, 70, 88));
+    } else if (cyc >= 330 && cyc < 380) {
+        float u = span(cyc, 330, 362); sword = span(cyc, 330, 333) * (1 - span(cyc, 372, 378));
+        chBlend(L_SLASH, u * chLen(L_SLASH), span(cyc, 330, 335) * (1 - span(cyc, 366, 378)));
+    }
+    lkSword = sword;
+    // ---- bas: kartusa bakar, hafif sallanir
+    float settle = span(tf, LK_STOP + 6, LK_STOP + 36), at = bossAct(180, 300) + (tf < 254 ? settle * (1 - span(tf, 130, 150)) : 0);
+    float pitch = (6 + 3 * sinf_(t * 1.2f) + 6 * at) * settle * (1 - look) * (1 - sword);
+    float yaw = (-24 * at + 6 * sinf_(t * 0.5f)) * settle * (1 - look) * (1 - sword);
+    float rollH = 4 * sinf_(t * 0.7f) * settle * (1 - look) * (1 - sword);
+    chHead(pitch, yaw, rollH);
+    // ---- yer ve yon: sag disaridan kosar, takla ile yerine gelir, kartusa doner
+    float y = (96 - bossFeetY()) * -LK_Z / (CAM_F * 96), x = LK_X;
+    if (tf < LK_ROLL) x = LK_X + 0.95f + 4.2f * (1 - span(tf, 6, LK_ROLL)) * (1 - span(tf, 6, LK_ROLL) * 0.15f);
+    else if (tf < LK_STOP) x = LK_X + 0.95f * (1 - easeOut(roll));
+    if (bossOut) { float o = (1 - bossK) * (1 - bossK); x += 3.5f * o; }
+    float face = easeInOut(span(tf, LK_STOP + 4, LK_STOP + 28)), yawB = -84 * (1 - face) - 34 * face + 4 * sinf_(t * 0.4f) * face;
+    lkRun = run * (tf < LK_ROLL);
+    int tex = actTex(0); s16 ys = deg(yawB);
+    if (tex >= 0) for (int k = 0; k < (sword > 0.5f ? 2 : 1); k++) {      // Link, sonra elindeki kilic
+        glPushMatrix();
+        glTranslatef32(floattof32(x), floattof32(y), floattof32(LK_Z)); glRotateYi(ys);
+        glScalef32(floattof32(LK_S), floattof32(LK_S), floattof32(LK_S));
+        if (k) { memcpy(chTmp[0], chM[0], sizeof chM[0]); memcpy(chM[0], chM[L_HANDL], sizeof chM[0]); chD = &chDef[1]; }
+        chCall(1 + k * 8, tex);
+        if (k) { memcpy(chM[0], chTmp[0], sizeof chM[0]); chD = &chDef[0]; }
+        glPopMatrix(1);
+    }
+    // ---- ekrandaki yerler: govde, gozler (parlama), kilic ucu ve el (isik izi)
+    float c = cosLerp(deg(yawB)) / 4096.0f, s = sinLerp(deg(yawB)) / 4096.0f, o[3], S = LK_S;
+    #define LK_W(px, py, pz, ox, oy) project(x + (c * (px) + s * (pz)) * S, y + (py) * S, LK_Z + (-s * (px) + c * (pz)) * S, ox, oy)
+    project(x, y, LK_Z, &lkSx, &lkSy);
+    for (int k = 0; k < 2; k++) { chPoint(chD->head, k ? -L_EYE_X : L_EYE_X, L_EYE_Y, L_EYE_Z, o); LK_W(o[0], o[1], o[2], &lkEyeX[k], &lkEyeY[k]); }
+    { const int *m = chM[chD->head]; float fx = m[6] / 4096.0f, fz = m[8] / 4096.0f, wz = -s * fx + c * fz; lkEyeA = clampf((wz - 0.35f) * 2.5f, 0, 1); }
+    bossEyeX = (lkEyeX[0] + lkEyeX[1]) / 2; bossEyeY = (lkEyeY[0] + lkEyeY[1]) / 2;
+    if (sword > 0.5f) {
+        for (int i = 11; i > 0; i--) { lkTipX[i] = lkTipX[i - 1]; lkTipY[i] = lkTipY[i - 1]; lkHx[i] = lkHx[i - 1]; lkHy[i] = lkHy[i - 1]; }
+        chPoint(L_HANDL, L_TIP_X, L_TIP_Y, L_TIP_Z, o); LK_W(o[0], o[1], o[2], &lkTipX[0], &lkTipY[0]);
+        chPoint(L_HANDL, L_HANDL_X + (L_TIP_X - L_HANDL_X) * 3 / 5, L_HANDL_Y + (L_TIP_Y - L_HANDL_Y) * 3 / 5, L_HANDL_Z + (L_TIP_Z - L_HANDL_Z) * 3 / 5, o); LK_W(o[0], o[1], o[2], &lkHx[0], &lkHy[0]);
+        if (lkTrailN < 12) lkTrailN++;
+    } else lkTrailN = 0;
+    #undef LK_W
+}
+
+static void lkFront(void)
+{
+    if (bossK <= 0) return;
+    float tf = bossT - BOSS_WAIT, rt = ROAR_LEN - bossRoar;
+    int A = (int)(31 * bossK), gy = FLOOR_SY + 14;
+    if (lkRun > 0.2f) for (int i = 0; i < 3; i++) {             // kosarken ayaklardan kum
+        int life = (frame + i * 7) % 21; float k = life / 21.0f;
+        spr(dotImg, (int)lkSx + 6 + (int)(k * 14) + i * 3, gy - 2 - (int)(sinf_(k * 3.14f) * 8), FX(0.10f + 0.12f * k), FX(0.08f + 0.08f * k), RGB15(30, 26, 18), (int)(A * 0.7f * (1 - k)));
+    }
+    float l = span(tf, LK_STOP - 6, LK_STOP + 20);              // taklanin sonunda kum halkasi
+    if (l > 0 && l < 1) dotRing(lkSx, gy, 10 + 50 * easeOut(l), 3 + 7 * easeOut(l), 0.16f, RGB15(31, 28, 20), (int)(22 * (1 - l) * bossK), l);
+    if (lkTrailN > 2) {                                          // kilic izi: uc ile el arasi seritler, eskidikce silinir
+        int n = lkTrailN - 1; if (n > 6) n = 6;                // kisa iz; bir karede cok sicrayan parca cizilmez
+        for (int i = 0; i < n; i++) {
+            float dx = lkTipX[i + 1] - lkTipX[i], dy = lkTipY[i + 1] - lkTipY[i];
+            if (dx * dx + dy * dy > 34 * 34) break;
+            int a = (int)(A * 0.75f * (1 - (float)i / n)); if (a <= 0) continue;
+            alpha(a);
+            u16 col = i < 2 ? RGB15(31, 31, 31) : RGB15(20, 28, 31);
+            glTriangleFilled(lkTipX[i], lkTipY[i], lkHx[i], lkHy[i], lkHx[i + 1], lkHy[i + 1], col);
+            glTriangleFilled(lkTipX[i], lkTipY[i], lkHx[i + 1], lkHy[i + 1], lkTipX[i + 1], lkTipY[i + 1], col);
+        }
+        spr(glowImg, (int)lkTipX[0], (int)lkTipY[0], FX(0.22f), FX(0.22f), RGB15(26, 30, 31), A * 2 / 3);
+    }
+    if (bossRoar > 0) {                                          // donme saldirisi: bel hizasinda isik halkasi, kivilcimlar
+        float r = span(rt, 36, 76);
+        if (r > 0 && r < 1) {
+            dotRing(lkSx, lkSy - 22, 16 + 70 * easeOut(r), 6 + 16 * easeOut(r), 0.20f, RGB15(22, 29, 31), (int)(26 * (1 - r) * bossK), r * 2);
+            if (r < 0.25f) box(0, 0, 255, 191, RGB15(28, 31, 31), (int)(10 * (1 - r * 4) * bossK));
+        }
+        if (rt < 30) spr(glowImg, (int)lkTipX[0], (int)lkTipY[0], FX(0.4f + 0.2f * sinf_(rt * 0.6f)), FX(0.4f), RGB15(31, 31, 24), (int)(A * 0.6f));
+    }
+    for (int i = 0; i < 6; i++) {                               // kum saatinin altin kumu: Link'in cevresinde yukselir
+        int life = (frame + i * 37) % 150; float k = life / 150.0f;
+        spr(dotImg, (int)lkSx - 34 + (i * 13) % 68 + (sinLerp((s16)(frame * 150 + i * 9000)) >> 10), gy - (int)(k * 90), FX(0.05f), FX(0.05f), RGB15(31, 27, 12), (int)(A * 0.6f * sinf_(k * 3.14159f) * bossSpan(LK_STOP, LK_STOP + 40)));
+    }
+    for (int k = 0; k < 2; k++)                                  // gozlerde parlama noktasi
+        if (lkEyeA > 0) spr(dotImg, (int)lkEyeX[k] - 1, (int)lkEyeY[k] - 1, FX(0.035f), FX(0.035f), RGB15(31, 31, 31), (int)(A * lkEyeA * 0.9f));
+}
