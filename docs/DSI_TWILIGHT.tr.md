@@ -12,7 +12,8 @@ menümüz gelir. TWiLight kurulu kalır ve oyunları yine o başlatır. Kayıtla
 |---|---|
 | Gerçek DSi'de menü, 3D kartuşlar ve karakterler | çalışıyor |
 | Gerçek DSi'de DS oyunu açma | çalışıyor |
-| GBA (GBARunner2) ve GB/GBC (GameYob) | desteği var. GameYob melonDS'te denendi; **GBA açma henüz doğrulanmadı** |
+| Gerçek DSi'de GBA oyunu açma (GBARunner2) | çalışıyor |
+| GB/GBC oyunları (GameYob) | melonDS'te çalışıyor |
 | 3DS ve flash karttaki TWiLight | kodu var, **konsolda denenmedi** |
 
 TWiLight Menu++ v27.7.1 ile yapıldı ve denendi.

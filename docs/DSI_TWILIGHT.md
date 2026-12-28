@@ -11,8 +11,9 @@ launches the games, so your saves and per-game settings stay where they are.
 | | State |
 |---|---|
 | Menu, 3D cartridges and characters on a real DSi | works |
-| Launching a DS game on a real DSi | works |
-| GBA (GBARunner2) and GB/GBC (GameYob) | built in. GameYob was tested in melonDS; **GBA launching has not been confirmed yet** |
+| Launching DS games on a real DSi | works |
+| Launching GBA games on a real DSi (GBARunner2) | works |
+| GB/GBC games (GameYob) | works in melonDS |
 | 3DS, and TWiLight on a flashcart | code is there, **not tested on a console** |
 
 Made and tested with TWiLight Menu++ v27.7.1.
