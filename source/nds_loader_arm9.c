@@ -371,5 +371,5 @@ int runNdsFile (const char* filename, int argc, const char** argv, u32 commonCac
 
 	const bool loadFromRam = false; // DS Lite + R4: dosya karttan okunur
 	
-	return runNds (load_bin, load_bin_size, st.st_ino, true, (memcmp(io_dldi_data->friendlyName, "Default", 7) != 0), loadFromRam, argc, argv, commonCache);
+	return runNds (load_bin, load_bin_size, st.st_ino, true, (strncmp(filename, "sd:", 3) != 0 && memcmp(io_dldi_data->friendlyName, "Default", 7) != 0), loadFromRam, argc, argv, commonCache);
 }

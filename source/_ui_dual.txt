@@ -397,7 +397,7 @@ static void drawStatusTop(void)
     snprintf(clk, sizeof(clk), "%02d:%02d", t->tm_hour % 24, t->tm_min % 60);
     snprintf(dt, sizeof(dt), "%d %s %s", t->tm_mday, ay[t->tm_mon % 12], gun[t->tm_wday % 7]);
     lyTextS(FS, 8, 2, "Nintendo", C_TEXT, 0);
-    lyTextS(FS, 8 + textWidth(FS, "Nintendo") + 3, 2, "DS", RGB15(14, 22, 31), 0);
+    lyTextS(FS, 8 + textWidth(FS, "Nintendo") + 3, 2, CONSOLE_NAME, RGB15(14, 22, 31), 0);
     // pil: DS yalnizca yuksek/dusuk bildirir
     static int lowSince = -1;
     u32 bat = getBatteryLevel();
@@ -425,7 +425,11 @@ static void drawHints(const char *msg)                          // msg: tus ipuc
     int y = 171;
     if (msg) { lyTextS(FS, 128, y - 1, msg, C_TEXT, 1); return; }
     static const struct { const char *k, *t; int w; } H[3] = {
+#ifdef TWILIGHT
+        { "A", "Oyna", 14 }, { "SELECT", "Ayarlar", 42 }, { "START", "TWiLight", 38 },
+#else
         { "A", "Oyna", 14 }, { "SELECT", "Parlaklık", 42 }, { "START", "YSMenu", 38 },
+#endif
     };
     int x = 12;
     for (int i = 0; i < 3; i++) {
@@ -666,6 +670,7 @@ static void drawToast(void)
     toastT--;
 }
 
+#ifndef TWILIGHT
 // ================================================================== TTMenu/YSMenu.ini
 // Degerler YERINDE degistirilir: uzunluk farki ;MACRO_PAD satirindaki bosluklardan alinir, dosya boyu
 // degismez ve FAT'a yazilmaz.
@@ -784,7 +789,10 @@ static void brightPanel(void)
     drawText(0, 128, y + 47, brightOk ? "Oyunlarda da geçerli" : "Bu konsolda parlaklık ayarı yok", RGB15(20, 22, 25), A, 1);
 }
 
+#endif
+
 // ================================================================== baslatma
+#ifndef TWILIGHT
 static int setAutoBoot(const char *value)                   // parlakligi da ayni yazimda saklar
 {
     long n;
@@ -803,7 +811,7 @@ static void bootSettings(void)                              // son oyun + parlak
     char *buf = iniRead(&n);
     brightLoad(buf);
     char *v = buf ? iniFind(buf, "AUTO_BOOT=", &len) : NULL;
-    const char *dir = NDS_DIR + 4;                          // "fat:" siz
+    const char *dir = NDS_DIR;
     int dl = strlen(dir);
     if (v && len > dl + 1 && !strncmp(v, dir, dl) && v[dl] == '/')
         for (int k = 0; k < carN[TAB_NDS]; k++) {
@@ -812,6 +820,7 @@ static void bootSettings(void)                              // son oyun + parlak
         }
     free(buf);
 }
+#endif
 
 static void fadeTop(int v) { if (v != subFade) { subFade = v; subFadeSet = 1; } }
 
@@ -868,6 +877,238 @@ static void runFile(const char *file, int argc, const char **argv, const char *e
     subFadeSet = 1;
 }
 
+static void fadeOut2(const char *msg)                       // iki ekran birlikte kararir
+{
+    topHints(msg);
+    for (int f = 0; f <= 16; f++) {
+        beginFront();
+        box(0, 0, 255, 191, C_BLACK, f * 2);
+        end2D();
+        fadeTop(f);
+        endFrame2();
+    }
+}
+
+#ifdef TWILIGHT
+// ================================================================== TWiLight Menu++
+// Oyunu bu menu acmaz: secimi TWiLight'in settings.ini dosyasina "son oyun" olarak yazar ve TWiLight'i "son oyunu ac"
+// isaretiyle calistirir. Kayit dosyasi, oyuna ozel ayarlar, yamalar ve nds-bootstrap tamamen TWiLight'in isi kalir.
+#define TWL_INI   TWL_DIR "/settings.ini"
+#define BOOT_INI  "/_nds/nds-bootstrap.ini"
+#define LAST_TXT  "/_macro/last.txt"
+#define TWL_MAIN  TWL_DIR "/main.srldr"
+typedef const char *KV[2];
+
+static char *devPath(char *out, int n, const char *p) { snprintf(out, n, "%s%s", dev, p); return out; }
+
+static char *textRead(const char *p, long *n)               // yoksa NULL
+{
+    char path[96];
+    FILE *f = fopen(devPath(path, sizeof(path), p), "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = *n >= 0 && *n < 65536 ? malloc(*n + 1) : NULL;
+    if (buf && fread(buf, 1, *n, f) != (size_t)*n) { free(buf); buf = NULL; }
+    fclose(f);
+    if (buf) buf[*n] = 0;
+    return buf;
+}
+static int textWrite(const char *p, const char *buf, size_t n)
+{
+    char path[96];
+    FILE *f = fopen(devPath(path, sizeof(path), p), "wb");
+    if (!f) return 0;
+    int ok = fwrite(buf, 1, n, f) == n;
+    if (fclose(f) != 0) ok = 0;
+    return ok;
+}
+// satir "ANAHTAR = deger" mi? Degerin basi, degilse NULL
+static const char *kvIs(const char *line, const char *key)
+{
+    int k = strlen(key);
+    if (strncmp(line, key, k)) return NULL;
+    line += k;
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line++ != '=') return NULL;
+    while (*line == ' ' || *line == '\t') line++;
+    return line;
+}
+// [SRLOADER] altindaki degeri oku
+static int iniInt(const char *key, int def)
+{
+    long n;
+    char *buf = textRead(TWL_INI, &n);
+    int in = 0;
+    for (char *p = buf; p && *p; ) {
+        const char *v;
+        if (*p == '[') in = !strncmp(p, "[SRLOADER]", 10);
+        else if (in && (v = kvIs(p, key))) { def = atoi(v); break; }
+        p += strcspn(p, "\n");
+        if (*p) p++;
+    }
+    free(buf);
+    return def;
+}
+// Verilen anahtarlari degistir; dosyanin geri kalani oldugu gibi kalir. Olmayan anahtar bolum basina eklenir.
+static int iniSet(const char *file, const char *sect, const KV *kv, int cnt)
+{
+    long n = 0;
+    char path[96];
+    char *src = textRead(file, &n);
+    if (!src) {                                             // dosya var ama okunamadiysa ustune yazma
+        if (access(devPath(path, sizeof(path), file), F_OK) == 0) return 0;
+        src = calloc(1, 1);
+        n = 0;
+    }
+    size_t cap = n + strlen(sect) + 16;
+    for (int i = 0; i < cnt; i++) cap += strlen(kv[i][0]) + strlen(kv[i][1]) + 8;
+    char *out = src ? malloc(cap) : NULL;
+    if (!out) { free(src); return 0; }
+    const char *nl = strstr(src, "\r\n") ? "\r\n" : "\n";
+    int sl = strlen(sect), in = 0, seen = 0;
+    char *o = out;
+    for (int pass = 0; pass < 2 && !seen; pass++) {
+        const char *p = src;
+        if (pass) {                                         // bolum hic yok: sona ekle
+            if (o > out && o[-1] != '\n') o += sprintf(o, "%s", nl);
+            o += sprintf(o, "%s%s", sect, nl);
+            for (int i = 0; i < cnt; i++) o += sprintf(o, "%s =%s%s%s", kv[i][0], kv[i][1][0] ? " " : "", kv[i][1], nl);
+            break;
+        }
+        while (*p) {
+            int len = strcspn(p, "\n"), hit = -1;
+            if (p[len]) len++;
+            if (*p == '[') in = !seen && !strncmp(p, sect, sl);
+            else if (in) for (int i = 0; i < cnt; i++) if (kvIs(p, kv[i][0])) hit = i;
+            if (hit < 0) { memcpy(o, p, len); o += len; }   // degisenler bolum basinda yazildi
+            if (*p == '[' && in) {
+                seen = 1;
+                if (o[-1] != '\n') o += sprintf(o, "%s", nl);
+                for (int i = 0; i < cnt; i++) o += sprintf(o, "%s =%s%s%s", kv[i][0], kv[i][1][0] ? " " : "", kv[i][1], nl);
+            }
+            p += len;
+        }
+    }
+    int ok = (o - out == n && !memcmp(out, src, n)) || textWrite(file, out, o - out);
+    free(out);
+    free(src);
+    return ok;
+}
+
+static void bootSettings(void)                              // son oynanan oyun
+{
+    long n;
+    char *buf = textRead(LAST_TXT, &n);
+    if (!buf) return;
+    buf[strcspn(buf, "\r\n")] = 0;
+    for (int t = 0; t < TAB_N; t++)
+        for (int k = 0; k < carN[t]; k++) {
+            const Game *g = gameAt(t, k);
+            int dl = strlen(dirs[g->dir].path);
+            if (!strncmp(buf, dirs[g->dir].path, dl) && buf[dl] == '/' && !strcmp(buf + dl + 1, g->file)) { sel[t] = k; curTab = t; }
+        }
+    free(buf);
+}
+
+enum { LT_GAME = 1, LT_DIRECT = 2, LT_GAMEYOB = 5, LT_GBAR2 = 17 };      // TWiLight: TLaunchType
+static int consoleModel = 0;                                // 0: DSi, 1: gelistirici DSi, 2/3: 3DS ailesi
+
+static int twlSelect(const char *rom, int type, int hb, const char *arg)
+{
+    int s = dev[0] == 'f';                                  // flas kart = TWiLight'in "ikinci aygiti"
+    char t[4];
+    snprintf(t, sizeof(t), "%d", type);
+    const KV kv[] = {
+        { "PREVIOUS_USED_DEVICE", s ? "1" : "0" }, { "SLOT1_LAUNCHED", "0" }, { "INTERNET_BROWSER_LAUNCHED", "0" },
+        { "HOMEBREW_BOOTSTRAP", hb ? "1" : "0" }, { s ? "SECONDARY_LAUNCH_TYPE" : "LAUNCH_TYPE", t },
+        { s ? "SECONDARY_ROM_PATH" : "ROM_PATH", rom }, { s ? "SECONDARY_HOMEBREW_ARG" : "HOMEBREW_ARG", arg },
+    };
+    consoleModel = iniInt("CONSOLE_MODEL", 0);
+    return iniSet(TWL_INI, "[SRLOADER]", kv, sizeof(kv) / sizeof(kv[0]));
+}
+
+// DSi'yi Unlaunch uzerinden yeniden baslatir ve verilen dosyayi actirir (TWiLight'in kendi yontemi). Donerse olmamistir.
+// Program 0x02004000'den basladigi icin (build.sh) asagidaki adresler bostur ve yeniden baslatmada silinmez.
+static void unlaunchBoot(const char *path)
+{
+    vu8 *b = (vu8 *)0x02000800;
+    for (int i = 0; i < 0x400; i++) b[i] = 0;
+    for (int i = 0; i < 12; i++) b[i] = "AutoLoadInfo"[i];
+    *(vu16 *)(b + 0x0C) = 0x3F0;                            // CRC'si alinan uzunluk
+    *(vu32 *)(b + 0x10) = BIT(0) | BIT(1);                  // yoldaki dosyayi ac, asagidaki renkleri kullan
+    for (int i = 0; path[i] && i < 0x103; i++) ((vu16 *)(b + 0x38))[i] = path[i];     // renkler 0: siyah
+    *(vu16 *)(b + 0x0E) = swiCRC16(0xFFFF, (void *)(b + 0x10), 0x3F0);
+    DC_FlushAll();
+    fifoSendValue32(FIFO_USER_08, 0x544F4252);              // ARM7: konsolu yeniden baslat
+    for (int i = 0; i < 180; i++) swiWaitForVBlank();
+}
+
+static void twlRun(void)
+{
+    vu32 *par = (vu32 *)0x02000000;                         // TWiLight'in acilis isaretleri
+    par[0] = BIT(0) | BIT(3);                               // DSi acilis ekranini atla, son oyunu ac
+    par[1] = 0x54455352;                                    // 'RSET'
+    DC_FlushAll();
+    if (isDSiMode() && consoleModel == 0 && dev[0] == 's') {
+        unlaunchBoot("sdmc:" TWL_MAIN);
+        setToast("DSi yeniden başlatılamadı", 240);
+        fadeTop(0);
+        return;
+    }
+    char path[96];
+    const char *argv[1] = { devPath(path, sizeof(path), TWL_MAIN) };
+    runFile(path, 1, argv, "TWiLight açılamadı (hata %d)");
+}
+
+static int needFile(const char *p, const char *msg)
+{
+    char path[96];
+    if (access(devPath(path, sizeof(path), p), F_OK) == 0) return 1;
+    setToast(msg, 220);
+    return 0;
+}
+
+static void launchGame(Game *g, float pos)
+{
+    char rom[256], gbar[96];
+    int ok, sd = dev[0] == 's';
+    gamePath(g, rom, sizeof(rom));
+    assetAbort();                                           // acik dosya kalmasin
+    if (!needFile(TWL_MAIN, "TWiLight Menu++ bulunamadı")) return;
+    if (g->type == T_NDS) ok = twlSelect(rom, g->hb ? LT_DIRECT : LT_GAME, 0, "");
+    else if (g->type != T_GBA) {
+        if (!needFile(TWL_DIR "/emulators/gameyob.nds", "GameYob bulunamadı")) return;
+        ok = twlSelect(rom, LT_GAMEYOB, 0, rom);
+    } else if (!sd) ok = twlSelect(rom, LT_GBAR2, 0, rom);
+    else {                                                  // DSi: GBARunner2, nds-bootstrap icinden acilir
+        const char *r = iniInt("CONSOLE_MODEL", 0) > 0 ? "/_nds/GBARunner2_arm7dldi_3ds.nds" : "/_nds/GBARunner2_arm7dldi_dsi.nds";
+        if (!needFile(r, "GBARunner2 bulunamadı") || !needFile("/_nds/nds-bootstrap-hb-release.nds", "nds-bootstrap bulunamadı")) return;
+        const KV kv[] = {
+            { "DSI_MODE", "0" }, { "NDS_PATH", devPath(gbar, sizeof(gbar), r) }, { "HOMEBREW_ARG", rom },
+            { "RAM_DRIVE_PATH", "" }, { "BOOST_CPU", "1" }, { "BOOST_VRAM", "0" },
+        };
+        ok = iniSet(BOOT_INI, "[NDS-BOOTSTRAP]", kv, sizeof(kv) / sizeof(kv[0])) && twlSelect(rom, LT_GAME, 1, rom);
+    }
+    if (!ok) { setToast("TWiLight ayarı yazılamadı", 200); return; }
+    textWrite(LAST_TXT, rom + strlen(dev), strlen(rom) - strlen(dev));
+    launchAnim(g, pos);
+    twlRun();
+}
+
+// TWiLight'in kendi menusu ya da ayarlari: ikisi de "son oyun" gibi actirilir
+static void launchTwl(int menu)
+{
+    char path[96];
+    const char *f = menu ? TWL_DIR "/dsimenu.srldr" : TWL_DIR "/settings.srldr";
+    assetAbort();
+    if (!needFile(f, "TWiLight Menu++ bulunamadı") || !needFile(TWL_MAIN, "TWiLight Menu++ bulunamadı")) return;
+    if (!twlSelect(devPath(path, sizeof(path), f), LT_DIRECT, 0, "")) { setToast("TWiLight ayarı yazılamadı", 200); return; }
+    fadeOut2(menu ? "TWiLight açılıyor..." : "Ayarlar açılıyor...");
+    twlRun();
+}
+#else
 static void launchGame(Game *g, float pos)
 {
     char rom[256];
@@ -875,7 +1116,7 @@ static void launchGame(Game *g, float pos)
     assetAbort();                                           // acik dosya kalmasin
     if (g->type == T_NDS) {
         if (access(YSMENU_KERNEL, F_OK) != 0) { setToast("YSMenu çekirdeği bulunamadı\n_macro/ysmenu.dat", 220); return; }
-        if (!setAutoBoot(rom + 4)) { setToast("YSMenu.ini güncellenemedi", 200); return; }
+        if (!setAutoBoot(rom + strlen(dev))) { setToast("YSMenu.ini güncellenemedi", 200); return; }
         launchAnim(g, pos);
         const char *argv[1] = { YSMENU_KERNEL };
         runFile(YSMENU_KERNEL, 1, argv, "YSMenu açılamadı (hata %d)");
@@ -893,17 +1134,11 @@ static void launchYSMenu(void)
     assetAbort();
     if (access(YSMENU_KERNEL, F_OK) != 0) { setToast("YSMenu çekirdeği bulunamadı", 200); return; }
     if (!setAutoBoot("/01 - Games/")) { setToast("YSMenu.ini güncellenemedi", 200); return; }
-    topHints("YSMenu açılıyor...");
-    for (int f = 0; f <= 16; f++) {
-        beginFront();
-        box(0, 0, 255, 191, C_BLACK, f * 2);
-        end2D();
-        fadeTop(f);
-        endFrame2();
-    }
+    fadeOut2("YSMenu açılıyor...");
     const char *argv[1] = { YSMENU_KERNEL };
     runFile(YSMENU_KERNEL, 1, argv, "YSMenu açılamadı (hata %d)");
 }
+#endif
 
 // ================================================================== ana menu
 static void menu(void)
@@ -923,6 +1158,9 @@ static void menu(void)
         int n = carN[curTab];
         if (intro > 20) {
             if (held & KEY_TOUCH) touchRead(&tp);
+#ifdef TWILIGHT
+            (void)up; (void)segDrag;
+#else
             if (panelT > 0) {                              // parlaklik paneli acik: tuslar ona gider
                 int b = bright;
                 if (rep & (KEY_RIGHT | KEY_UP | KEY_R)) b++;
@@ -937,6 +1175,7 @@ static void menu(void)
                 if (panelT <= 1) { panelT = 0; assetAbort(); brightSave(); }
                 down = held = up = rep = 0;
             }
+#endif
             if (n) {
                 if (rep & (KEY_RIGHT | KEY_DOWN)) {
                     if (sel[curTab] < n - 1) { sel[curTab]++; bump = 12; } else if (down) flowVel += 0.07f;   // sonda yaylan
@@ -984,8 +1223,12 @@ static void menu(void)
                 topHints(NULL);
                 intro = 0;
             }
+#ifdef TWILIGHT
+            if (down & (KEY_START | KEY_SELECT)) { launchTwl(down & KEY_START); topHints(NULL); intro = 0; }
+#else
             if (down & KEY_START) { launchYSMenu(); topHints(NULL); }
             if (down & KEY_SELECT) panelT = 180;
+#endif
         }
         if (curTab != lastTab && lastTab >= 0) {
             introDir = curTab == (lastTab + 1) % TAB_N ? 1 : -1;
@@ -1043,7 +1286,9 @@ static void menu(void)
         bossFront();
         bottomOverlay(uiShow);
         drawToast();
+#ifndef TWILIGHT
         brightPanel();
+#endif
         end2D();
         endFrame2();
     }
@@ -1060,6 +1305,9 @@ static void bootWork(void)
     case 0:
         fatOk = fatInitDefault();               // menu karta hicbir dosya olusturmaz/silmez
         if (!fatOk) { bootTick = NULL; return; }
+#ifdef TWILIGHT
+        if (isDSiMode() && access("sd:" TWL_DIR, F_OK) == 0) dev = "sd:";   // DSi: kendi SD yuvasi
+#endif
         scanGames();                            // yalniz dosya adlari (hizli)
         step = 1;
         break;
@@ -1094,6 +1342,7 @@ int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
     powerOn(PM_BACKLIGHT_TOP | PM_BACKLIGHT_BOTTOM);
+    if (isDSiMode()) setCpuClock(true);     // DSi: islemci iki kat hizli
     BG_PALETTE[0] = 0; BG_PALETTE_SUB[0] = 0;   // yukleyiciden kalan beyaz zemin hemen siyah
     lcdMainOnBottom();                      // 3B kartuslar alt (dokunmatik) ekranda
     videoSetMode(MODE_0_3D);

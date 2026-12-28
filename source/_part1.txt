@@ -21,11 +21,22 @@
 #include "nds_loader_arm9.h"
 
 // ------------------------------------------------------------------ ayarlar
-#define NDS_DIR         "fat:/01 - Games"
-#define GBA_DIR         "fat:/GBA/gba"
-#define GB_DIR          "fat:/GB"
-#define GB_DIR2         "fat:/GBA"                   // GB/GBC oyunlari burada da olabilir
-#define LABEL_DIR       "fat:/_macro/labels"
+// Klasorler kart adi olmadan yazilir; basina dev gelir ("fat:" = flas kart, "sd:" = DSi'nin kendi SD yuvasi)
+#ifdef TWILIGHT                                       // TWiLight Menu++ surumu (DSi): build.sh dualDSi "-DTWILIGHT"
+#define NDS_DIR         "/roms/NDS"
+#define GBA_DIR         "/roms/GBA"
+#define GB_DIR          "/roms/GB"
+#define GB_DIR2         "/roms/GBC"
+#define TWL_DIR         "/_nds/TWiLightMenu"
+#define CONSOLE_NAME    "DSi"
+#else
+#define NDS_DIR         "/01 - Games"
+#define GBA_DIR         "/GBA/gba"
+#define GB_DIR          "/GB"
+#define GB_DIR2         "/GBA"                       // GB/GBC oyunlari burada da olabilir
+#define CONSOLE_NAME    "DS"
+#endif
+#define LABEL_DIR       "/_macro/labels"
 #define YSMENU_KERNEL   "fat:/_macro/ysmenu.dat"     // kartin orijinal R4.dat'i (YSMenu cekirdegi)
 #define YSMENU_INI      "fat:/TTMenu/YSMenu.ini"
 #define GBAR2_A7        "fat:/_nds/GBARunner2_arm7dldi_ds.nds"
@@ -73,6 +84,7 @@ typedef struct {
     u16 tint;           // oyunun baskin rengi
     u8 cgb;             // GB/GBC rom basligi 0x143
     u8 hasSave;
+    u8 hb;              // homebrew (.nds ama ticari oyun degil): dogrudan baslatilir
     u8 boss;            // ozel 3B sahnesi olan oyun (1: Pokemon Platinum, 2: HeartGold, 3: Black, 4: Mystery Dungeon, 5: Phantom Hourglass, 6: Spirit Tracks, 7..22: _ch.txt karakterleri)
     u8 bgSt, faceSt;    // ASSET_*: arka plan ve net kartus yuzu (menu acikken parca parca okunur)
     u16 shell;          // kartus plastigi rengi
@@ -83,6 +95,7 @@ typedef struct {
     u8 *face;           // net kartus yuzu: 512 B palet + 256x128 piksel
 } Game;
 
+static const char *dev = "fat:";     // oyunlarin oldugu kart (bootWork belirler)
 static Game games[MAX_GAMES];
 static int gameCount = 0;
 

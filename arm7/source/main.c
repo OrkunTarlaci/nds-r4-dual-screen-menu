@@ -5,6 +5,7 @@
 #include <nds.h>
 
 #define MACRO_LAUNCH_MAGIC 0x4C4F4144  // "LOAD"
+#define MACRO_REBOOT_MAGIC 0x544F4252  // "RBOT"
 
 volatile bool exit_loop = false;
 
@@ -24,6 +25,11 @@ void vblank_handler(void)
 static void launch_handler(u32 value, void *userdata)
 {
     (void)userdata;
+    if (value == MACRO_REBOOT_MAGIC && isDSiMode()) {
+        i2cWriteRegister(I2C_PM, 0x70, 1);  // sicak acilis: saglik uyarisini atla
+        i2cWriteRegister(I2C_PM, 0x11, 1);  // konsolu yeniden baslat (Unlaunch devralir)
+        return;
+    }
     if (value != MACRO_LAUNCH_MAGIC)
         return;
 

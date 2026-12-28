@@ -57,6 +57,7 @@ If something here fails, solve that first. Do not go on with an untested setup.
 | The user says... | Do this |
 |---|---|
 | "Set this menu up for my card" | [README.md, "Instructions for the AI"](README.md#instructions-for-the-ai): ask the questions there, back up first, follow the steps |
+| "Set this menu up on my DSi", "TWiLight Menu++" | [docs/DSI_TWILIGHT.md](docs/DSI_TWILIGHT.md) |
 | "Add this 3D model", "I want a character for game X" | the section below, then [docs/ADD_3D_MODELS.md](docs/ADD_3D_MODELS.md) |
 | "Change the design / the language" | [README.md](README.md), then test in melonDS |
 

@@ -15,6 +15,7 @@ through **GameYob**.
 | I want to... | Go to |
 |---|---|
 | install the menu on my card | [Installing with an AI assistant](#installing-with-an-ai-assistant-for-users) |
+| use the menu on a **DSi without a flashcart** (TWiLight Menu++) | **[docs/DSI_TWILIGHT.md](docs/DSI_TWILIGHT.md)** |
 | add an **animated 3D character** to a game that has none | **[docs/ADD_3D_MODELS.md](docs/ADD_3D_MODELS.md)** |
 | know which programs I need for testing and where to get them | **[docs/TEST_TOOLS.md](docs/TEST_TOOLS.md)** |
 | use the ready-made characters | [scenes/](scenes/README.md) (copy and done) |
@@ -58,6 +59,8 @@ through **GameYob**.
     Kirby, Link and Woody.
   - **Your game is missing?** Find a free 3D model and give it to your AI: [docs/ADD_3D_MODELS.md](docs/ADD_3D_MODELS.md). Models with
     animations play them; models without a skeleton get one, so the result always moves.
+- **Nintendo DSi:** the same menu also runs from the DSi's own SD card, in front of TWiLight Menu++:
+  [docs/DSI_TWILIGHT.md](docs/DSI_TWILIGHT.md).
 - **Sections:** `NDS`, `GBA`, `GB`. Switch with L/R or by tapping.
 - **Boot:** a 4-second "Nintendo DS" animation. The SD card is read while it plays, so there is no white loading screen.
 - **Brightness:** the 4 real backlight levels of the DS Lite (SELECT opens a small panel).
@@ -129,6 +132,8 @@ matters. Keep notes of the answers.
    [Changing the menu language](#changing-the-menu-language).
 2. **Console model.** Original Nintendo DS, DS Lite, DSi or 3DS?
    - The menu was written for DS and DS Lite.
+   - DSi with TWiLight Menu++ on its own SD card, no flashcart: use [docs/DSI_TWILIGHT.md](docs/DSI_TWILIGHT.md) instead of
+     the steps below.
    - On DSi/3DS the flashcart runs in DS mode. Brightness and backlight may behave differently; say so before
      installing.
 3. **Cart model.** What exactly is printed on the cart? Ask for a photo. Examples: "R4 Upgrade Revolution for DS

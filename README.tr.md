@@ -14,6 +14,7 @@ NDS oyunlarını kartın kendi yazılımıyla (YSMenu), GBA oyunlarını **GBARu
 | Ne yapmak istiyorum? | Nereye bakmalıyım? |
 |---|---|
 | Menüyü kartıma kurmak | [Yapay zekâ ile kurulum](#yapay-zekâ-ile-kurulum-kullanıcı-için) |
+| Menüyü **DSi'de flash kart olmadan** kullanmak (TWiLight Menu++, DSi alacakaranlık) | **[docs/DSI_TWILIGHT.tr.md](docs/DSI_TWILIGHT.tr.md)** |
 | 3D modeli olmayan oyuna **animasyonlu 3D karakter** eklemek | **[docs/ADD_3D_MODELS.tr.md](docs/ADD_3D_MODELS.tr.md)** |
 | Test için hangi programlar gerekli, nereden iner | **[docs/TEST_TOOLS.tr.md](docs/TEST_TOOLS.tr.md)** |
 | Hazır karakterleri kullanmak | [scenes/](scenes/README.md) (kopyala, bitti) |
@@ -120,6 +121,8 @@ açıkla. Cevapları bir yere not et.
    [Menü dilini değiştirme](#menü-dilini-değiştirme) bölümüne bak.
 2. **Konsol modeli.** Nintendo DS (ilk model), DS Lite, DSi veya 3DS?
    - Menü DS ve DS Lite için yazıldı.
+   - Kendi SD kartında TWiLight Menu++ olan DSi (flash kart yok): aşağıdaki adımlar yerine
+     [docs/DSI_TWILIGHT.tr.md](docs/DSI_TWILIGHT.tr.md) kullanılır.
    - DSi/3DS'te flash kart DS modunda çalışır. Parlaklık ve arka ışık farklı davranabilir; kurulum öncesi bunu belirt.
 3. **Kartın modeli.** Kartın üzerinde tam olarak ne yazıyor? Fotoğraf iste. Örnek: "R4 Upgrade Revolution for DS
    (NDSL/NDS)", "R4i Gold 3DS", "R4i-SDHC", "Acekard 2i", "DSTT".

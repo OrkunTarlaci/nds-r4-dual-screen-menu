@@ -104,13 +104,13 @@ INK = (34, 39, 50)
 ACCENT = (64, 120, 240)
 
 
-def logo(cw):
+def logo(cw, b=" DS", name="logo"):
     S = 4
     W, H = 256, 64
     big = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
     d = ImageDraw.Draw(big)
     f1, f2 = F("seguibl.ttf", 36 * S), F("segoeuii.ttf", 36 * S)
-    a, b = "Nintendo", " DS"
+    a = "Nintendo"
     wa, wb = d.textlength(a, font=f1), d.textlength(b, font=f2)
     sc = min(1.0, (W - 6) * S / (wa + wb))
     if sc < 1:
@@ -122,9 +122,9 @@ def logo(cw):
     d.text((x + wa, y), b, font=f2, fill=ACCENT + (255,))
     img = big.resize((W, H), Image.LANCZOS)
     pal = [(255, 255, 255), INK, ACCENT, (255, 255, 255), (255, 255, 255), (255, 255, 255), (255, 255, 255), (255, 255, 255)]
-    cw.arr("logo_tex", "u8", a5i3_rgba(img, pal))
-    cw.arr("logo_pal", "u16", [rgb15(c) for c in pal])
-    img.save(ROOT / "tools" / "_logo_preview.png")
+    cw.arr(name + "_tex", "u8", a5i3_rgba(img, pal))
+    cw.arr(name + "_pal", "u16", [rgb15(c) for c in pal])
+    img.save(ROOT / "tools" / f"_{name}_preview.png")
 
 
 def soft_dot(cw):
@@ -767,6 +767,7 @@ if __name__ == "__main__":
     font_atlas(cw, "font_l", F("segoeuib.ttf", 17), 256, 256)
     char_table(cw)
     logo(cw)
+    logo(cw, " DSi", "logo_dsi")          # TWiLight / DSi surumu (-DTWILIGHT)
     soft_dot(cw)
     cartridge(cw)
     gb_cartridge(cw)

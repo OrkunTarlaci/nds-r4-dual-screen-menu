@@ -405,13 +405,6 @@ int main (void) {
 		}
 	}
 
-	if ((REG_SCFG_EXT != 0) && (memcmp((u8*)0x02000000, (u8*)0x02400000, 0x4000) != 0)
-	 && (*(u8*)0x02400400 != 0) && (*(u8*)0x02400401 == 0) && (*(u8*)0x02400402 == 0) && (*(u8*)0x02400404 == 0) && (*(u8*)0x02400448 != 0)) {
-		// Restore TWLCFG backup
-		tonccpy((u8*)0x02000000, (u8*)0x02400000, 0x4000);
-		toncset((u8*)0x02400000, 0, 0x4000);
-	}
-
 	// ARM9 clears its memory part 2
 	// copy ARM9 function to RAM, and make the ARM9 jump to it
 	copyLoop((void*)TEMP_MEM, (void*)resetMemory2_ARM9, resetMemory2_ARM9_size);

@@ -87,7 +87,7 @@ static const struct { const char *path; int tab; } dirs[] = {
 
 static void gamePath(const Game *g, char *out, int n)
 {
-    snprintf(out, n, "%s/%s", dirs[g->dir].path, g->file);
+    snprintf(out, n, "%s%s/%s", dev, dirs[g->dir].path, g->file);
 }
 
 static int hasWord(const char *s, const char *w)
@@ -133,6 +133,7 @@ static void readNdsBanner(Game *g, const char *path)
     u32 off = 0;
     char code[4] = { 0 };
     if (fseek(f, 0x0C, SEEK_SET) == 0 && fread(code, 1, 4, f) == 4) {
+        g->hb = code[0] == '#' || code[0] == 0;
         static const char bc[][4] = { "CPU", "IPK", "IRB", "C2S", "AZE", "BKI", "ASM", "A2D", "AMC", "CLJ", "ABU", "AZW", "AKW", "YKW", "ASC", "VSO", "BWB", "ATR", "VT3", "AD3", "TAT", "YCQ" };
         g->boss = !memcmp(code, "IRE", 3) ? 23 : 0;                     // Black 2: Black Kyurem ve buz sahnesi
         for (int i = 0; i < (int)(sizeof(bc) / 4); i++) if (!memcmp(code, bc[i], 3)) g->boss = i + 1;   // tum diller
@@ -186,7 +187,9 @@ static int tabCount[TAB_N];         // oyun sayisi (ayiricilar haric)
 static void scanDir(int di)
 {
     int tab = dirs[di].tab;
-    DIR *dir = opendir(dirs[di].path);
+    char dp[64];
+    snprintf(dp, sizeof(dp), "%s%s", dev, dirs[di].path);
+    DIR *dir = opendir(dp);
     if (!dir) return;
     struct dirent *e;
     while ((e = readdir(dir)) && gameCount < MAX_GAMES) {
@@ -199,6 +202,9 @@ static void scanDir(int di)
         else if (tab == TAB_GB && !strcasecmp(x, ".gb")) type = T_GB;
         else continue;
         if (type == T_NDS && hasWord(e->d_name, "GBARunner")) continue;   // emulator, oyun degil
+#ifdef TWILIGHT
+        if (type == T_NDS && hasWord(e->d_name, "Nintendo DSi")) continue;   // bu menunun .nds olarak kopyalanmis hali
+#endif
         Game *g = &games[gameCount++];
         memset(g, 0, sizeof(*g));
         strncpy(g->file, e->d_name, sizeof(g->file) - 1);
@@ -229,6 +235,13 @@ static void probeGame(Game *g)
     strcpy(strrchr(sav, '.'), ".sav");
     struct stat st;
     g->hasSave = stat(sav, &st) == 0 && st.st_size > 0;
+#ifdef TWILIGHT
+    if (!g->hasSave) {                              // TWiLight kayitlari oyun klasorundeki saves/ altinda tutar
+        snprintf(sav, sizeof(sav), "%s%s/saves/%s", dev, dirs[g->dir].path, g->file);
+        strcpy(strrchr(sav, '.'), ".sav");
+        g->hasSave = stat(sav, &st) == 0 && st.st_size > 0;
+    }
+#endif
     if (g->type == T_NDS) {
         readNdsBanner(g, path);
     } else if (g->type != T_GBA) {
@@ -319,10 +332,10 @@ static int loadLabels(int maxN)
         g->label = -2;                              // denendi (bulunamazsa -2 kalir)
         char path[256];
         if (g->type == T_NDS) {                     // NDS: kapak resminden hazirlanan etiket, dosya adiyla
-            snprintf(path, sizeof(path), "%s/%s", LABEL_DIR, g->file);
+            snprintf(path, sizeof(path), "%s%s/%s", dev, LABEL_DIR, g->file);
             strcpy(strrchr(path, '.'), ".lbl");
         } else {
-            snprintf(path, sizeof(path), "%s/%s.lbl", LABEL_DIR, g->title);
+            snprintf(path, sizeof(path), "%s%s/%s.lbl", dev, LABEL_DIR, g->title);
         }
         FILE *f = fopen(path, "rb");
         if (!f) continue;
@@ -432,11 +445,11 @@ static struct { Game *g; int face, fd, off, size; u8 *buf; } job = { .fd = -1 };
 
 static int openAsset(const Game *g, int face)
 {
-    static const char *const fmt[3] = { "fat:/_macro/hero/%.*s.bg2", "fat:/_macro/hero/%.*s.bgb", "fat:/_macro/cards/%.*s.crd" };
+    static const char *const fmt[3] = { "%s/_macro/hero/%.*s.bg2", "%s/_macro/hero/%.*s.bgb", "%s/_macro/cards/%.*s.crd" };
     int n = strlen(g->file) - strlen(ext(g->file)), fd = -1;
     char path[192];
     for (int k = face ? 2 : 0; k < (face ? 3 : 2) && fd < 0; k++) {   // .bgb: eski surumun arka planlari
-        snprintf(path, sizeof(path), fmt[k], n, g->file);
+        snprintf(path, sizeof(path), fmt[k], dev, n, g->file);
         fd = open(path, O_RDONLY);
     }
     return fd;
@@ -527,7 +540,11 @@ static void loadTextures(void)
         for (int i = 0; i < 8; i++) wpal[i] = C_WHITE;
         wpal[2] = RGB15(13, 21, 31);
         glLoadTileSet(logoW, 256, 64, 256, 64, GL_RGB8_A5, TEXTURE_SIZE_256, TEXTURE_SIZE_64,
+#ifdef TWILIGHT
+                      TEXGEN_OFF, 8, wpal, logo_dsi_tex);
+#else
                       TEXGEN_OFF, 8, wpal, logo_tex);
+#endif
     }
     glLoadTileSet(dotImg, 32, 32, 32, 32, GL_RGB8_A5, TEXTURE_SIZE_32, TEXTURE_SIZE_32,
                   TEXGEN_OFF, 8, white8, dot_tex);

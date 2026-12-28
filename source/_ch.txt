@@ -46,7 +46,7 @@ static int sceneStep(void)
 {
     if (!scn.want || scn.want == scn.have || scn.want == scn.bad) return 0;
     if (scn.fd < 0) {
-        char path[64]; snprintf(path, sizeof path, "fat:/_macro/scenes/%s.scn", scn.want);
+        char path[64]; snprintf(path, sizeof path, "%s/_macro/scenes/%s.scn", dev, scn.want);
         scn.have = NULL; free(scn.buf); scn.buf = NULL;
         for (int i = 0; i < slotN; i++) slot[i].act = NULL;            // eski sahnenin dokulari gecersiz (yeni sahne ayni adrese gelebilir)
         if (facePend.s >= 0 && facePend.act) facePend.s = -1;
