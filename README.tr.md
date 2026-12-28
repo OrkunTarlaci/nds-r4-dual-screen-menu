@@ -19,6 +19,7 @@ NDS oyunlarını kartın kendi yazılımıyla (YSMenu), GBA oyunlarını **GBARu
 | Test için hangi programlar gerekli, nereden iner | **[docs/TEST_TOOLS.tr.md](docs/TEST_TOOLS.tr.md)** |
 | Hazır karakterleri kullanmak | [scenes/](scenes/README.md) (kopyala, bitti) |
 | 3D modellerin kendisini almak | [models/](models/CREDITS.md) (yapan kişiler ve lisanslarıyla) |
+| Kod, karakter, test ya da çeviriyle **katkıda bulunmak** | **[CONTRIBUTING.tr.md](CONTRIBUTING.tr.md)** |
 | Yapay zekâmı burada çalıştırmak | [AGENTS.md](AGENTS.md) (Codex, Cursor, Copilot ve diğerleri kendisi okur; `CLAUDE.md` ve `GEMINI.md` ona yönlendirir) |
 
 ---
@@ -38,7 +39,8 @@ NDS oyunlarını kartın kendi yazılımıyla (YSMenu), GBA oyunlarını **GBARu
 11. [Kontroller](#kontroller)
 12. [Sorun giderme ve öğrendiklerimiz](#sorun-giderme-ve-öğrendiklerimiz)
 13. [Kaynak dosyalar](#kaynak-dosyalar)
-14. [Teşekkür ve lisanslar](#teşekkür-ve-lisanslar)
+14. [Katkıda bulunma](#katkıda-bulunma)
+15. [Teşekkür ve lisanslar](#teşekkür-ve-lisanslar)
 
 ---
 
@@ -474,6 +476,12 @@ python tools/test/make_bench.py 0         # menünün kare sürelerini ölçen k
 | `tools/sd/raw_backup.py` | SD kartın ham yedeği (salt okunur) |
 | `tools/sd/verify_card.py` | Karttan ham okuyarak doğrulama |
 | `bootloader/`, `arm7/` | NDS dosyası başlatıcı (nds-bootloader) ve ARM7 kodu |
+
+## Katkıda bulunma
+
+Katkılara açığız: hata bildirimleri, gerçek cihaz sonuçları, yeni 3D karakterler, çeviriler ve kod.
+[CONTRIBUTING.tr.md](CONTRIBUTING.tr.md) dosyasını oku, [Discussions](../../discussions)'da sor ya da
+[`good first issue`](../../issues?q=is%3Aopen+label%3A%22good+first+issue%22) etiketli bir iş seç.
 
 ## Teşekkür ve lisanslar
 

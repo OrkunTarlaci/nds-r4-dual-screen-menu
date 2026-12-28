@@ -20,6 +20,7 @@ through **GameYob**.
 | know which programs I need for testing and where to get them | **[docs/TEST_TOOLS.md](docs/TEST_TOOLS.md)** |
 | use the ready-made characters | [scenes/](scenes/README.md) (copy and done) |
 | get the 3D models themselves | [models/](models/CREDITS.md) (with authors and licences) |
+| **help** with code, characters, tests or translations | **[CONTRIBUTING.md](CONTRIBUTING.md)** |
 | let my AI work here | [AGENTS.md](AGENTS.md) (Codex, Cursor, Copilot and others read it by themselves; `CLAUDE.md` and `GEMINI.md` point to it) |
 
 ---
@@ -39,7 +40,8 @@ through **GameYob**.
 11. [Controls](#controls)
 12. [Troubleshooting and lessons learned](#troubleshooting-and-lessons-learned)
 13. [Source files](#source-files)
-14. [Credits and licenses](#credits-and-licenses)
+14. [Contributing](#contributing)
+15. [Credits and licenses](#credits-and-licenses)
 
 ---
 
@@ -497,6 +499,12 @@ python tools/test/make_bench.py 0         # a copy of the menu that measures fra
 | `tools/sd/raw_backup.py` | Raw backup of the SD card (read-only) |
 | `tools/sd/verify_card.py` | Verification by reading raw from the card |
 | `bootloader/`, `arm7/` | NDS file launcher (nds-bootloader) and ARM7 code |
+
+## Contributing
+
+Contributions are welcome: bug reports, results from real consoles, new 3D characters, translations and code.
+Read [CONTRIBUTING.md](CONTRIBUTING.md), ask in [Discussions](../../discussions), or pick an issue labelled
+[`good first issue`](../../issues?q=is%3Aopen+label%3A%22good+first+issue%22).
 
 ## Credits and licenses
 

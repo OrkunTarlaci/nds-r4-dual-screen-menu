@@ -1,0 +1,23 @@
+name: 3D character / 3D karakter
+description: Ask for, or offer, an animated 3D character for a game. / Bir oyun için animasyonlu 3D karakter iste ya da öner.
+labels: ["3d character"]
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game and game code / Oyun ve oyun kodu
+      description: "`python tools/add_model.py code game.nds` prints the code. / Kodu bu komut yazar."
+      placeholder: "Professor Layton — A5F"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model link / Model bağlantısı
+      description: A model you made, or one whose licence allows sharing and changes (e.g. CC BY). No models ripped from games. / Kendi modelin ya da lisansı paylaşmaya izin veren bir model (ör. CC BY). Oyundan çıkarılmış model olmaz.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help / Yardım
+      options:
+        - label: I will make it myself with docs/ADD_3D_MODELS.md / Kendim yapacağım

@@ -1,0 +1,21 @@
+name: Feature request / Özellik isteği
+description: An idea for the menu or the tools. / Menü ya da araçlar için bir fikir.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like? / Ne istiyorsun?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why? / Neden?
+      description: What problem would it solve for you? / Senin için hangi sorunu çözer?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help / Yardım
+      options:
+        - label: I would like to build this myself / Bunu kendim yapmak isterim

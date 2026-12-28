@@ -1,0 +1,47 @@
+name: Bug report / Hata bildirimi
+description: Something does not work as expected. / Bir şey beklendiği gibi çalışmıyor.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Ne oldu?
+      description: What did you expect, and what happened instead? / Ne bekliyordun, ne oldu?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Nasıl tekrarlanır
+      placeholder: |
+        1. Open the menu / Menüyü aç
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where? / Nerede?
+      options:
+        - Real DS / DS Lite (flashcart)
+        - Real DSi / 3DS (flashcart)
+        - Real DSi (TWiLight Menu++, no flashcart)
+        - melonDS
+        - Other emulator / Başka emülatör
+    validations:
+      required: true
+  - type: input
+    id: cart
+    attributes:
+      label: Flashcart and firmware / Flashcart ve yazılımı
+      placeholder: "R4 Gold Pro, YSMenu 7.06"
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: "407e4e3"
+  - type: textarea
+    id: shots
+    attributes:
+      label: Photos, screenshots, logs / Fotoğraf, ekran görüntüsü, log
+      description: Please do not upload game files or saves. / Oyun ya da kayıt dosyası yükleme.

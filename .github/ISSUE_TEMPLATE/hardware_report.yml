@@ -1,0 +1,32 @@
+name: Hardware report / Cihaz raporu
+description: Tell us if the menu works on your console and card. "It works" is useful too! / Menü konsolunda ve kartında çalışıyor mu? "Çalışıyor" da işe yarar!
+labels: ["hardware report"]
+body:
+  - type: input
+    id: console
+    attributes:
+      label: Console / Konsol
+      placeholder: "DS Lite, DSi XL, 3DS..."
+    validations:
+      required: true
+  - type: input
+    id: cart
+    attributes:
+      label: Flashcart and firmware / Flashcart ve yazılımı
+      placeholder: "R4 Gold Pro, YSMenu 7.06 — or TWiLight Menu++ 27.x"
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works? / Neler çalışıyor?
+      options:
+        - label: The menu starts / Menü açılıyor
+        - label: 3D characters move smoothly / 3D karakterler akıcı
+        - label: NDS games start / NDS oyunları açılıyor
+        - label: GBA games start (GBARunner2) / GBA oyunları açılıyor
+        - label: GB/GBC games start (GameYob) / GB/GBC oyunları açılıyor
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes, photos / Notlar, fotoğraflar
